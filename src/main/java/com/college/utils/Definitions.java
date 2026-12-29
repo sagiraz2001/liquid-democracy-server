@@ -5,10 +5,10 @@ import java.util.List;
 public class Definitions {
 
     // החליפו את שני הערכים לפני הקומפילציה. דוגמה לשם צוות במירכאות היא "team_orbit".
-    public static final String TEAM_NAME = ENTER_TEAM_NAME_HERE;
+    public static final String TEAM_NAME = "Sagi-Noa-Team";
 
     // הכניסו שמות של 2–4 חברים במירכאות, למשל "נועה לוי", "עומר כהן".
-    public static final List<String> TEAM_MEMBERS = List.of(ENTER_TEAM_MEMBERS_HERE);
+    public static final List<String> TEAM_MEMBERS = List.of("Sagi Raz", "Noa Attali");
 
     public static void validateTeam() {
         if (TEAM_NAME == null || !TEAM_NAME.matches("[a-z][a-z0-9_]{0,62}")
