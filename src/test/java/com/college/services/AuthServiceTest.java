@@ -29,7 +29,7 @@ import static org.mockito.Mockito.when;
 class AuthServiceTest {
 
     private static final String EMAIL = "dana@airflow.co.il";
-    private static final String PASSWORD = "correct-horse";
+    private static final String PASSWORD = "AirFlow!2026";
     private static final String IP = "10.0.0.1";
 
     private final UserRepository users = mock(UserRepository.class);
@@ -67,13 +67,13 @@ class AuthServiceTest {
 
     @ParameterizedTest
     @CsvSource(nullValues = "NULL", value = {
-            "NULL, correct-horse, Dana, NULL",
-            "not-an-email, correct-horse, Dana, NULL",
-            "a@b, correct-horse, Dana, NULL",
+            "NULL, AirFlow!2026, Dana, NULL",
+            "not-an-email, AirFlow!2026, Dana, NULL",
+            "a@b, AirFlow!2026, Dana, NULL",
             "dana@airflow.co.il, NULL, Dana, NULL",
-            "dana@airflow.co.il, 1234567, Dana, NULL",
-            "dana@airflow.co.il, correct-horse, NULL, NULL",
-            "dana@airflow.co.il, correct-horse, '  ', NULL",
+            "dana@airflow.co.il, airflow2026, Dana, NULL",
+            "dana@airflow.co.il, AirFlow!2026, NULL, NULL",
+            "dana@airflow.co.il, AirFlow!2026, '  ', NULL",
     })
     void invalidRegistrationIsRejectedBeforeCaptcha(String email, String password, String name, String department) {
         assertInvalid(new RegisterRequest(email, password, name, department, "ok"));
@@ -82,7 +82,7 @@ class AuthServiceTest {
     @Test
     void valuesOverTheMaximumLengthAreRejected() {
         assertInvalid(new RegisterRequest("a".repeat(250) + "@airflow.co.il", PASSWORD, "Dana", null, "ok"));
-        assertInvalid(new RegisterRequest(EMAIL, "p".repeat(129), "Dana", null, "ok"));
+        assertInvalid(new RegisterRequest(EMAIL, "A!" + "p".repeat(127), "Dana", null, "ok"));
         assertInvalid(new RegisterRequest(EMAIL, PASSWORD, "n".repeat(121), null, "ok"));
         assertInvalid(new RegisterRequest(EMAIL, PASSWORD, "Dana", "d".repeat(101), "ok"));
     }
@@ -97,9 +97,22 @@ class AuthServiceTest {
     void invalidLoginInputIsRejectedBeforeCaptcha() {
         assertError(() -> service.login(new LoginRequest("nope", PASSWORD, "ok"), IP),
                 ErrorCodes.ERROR_CODE_VALIDATION_FAILED);
-        assertError(() -> service.login(new LoginRequest(EMAIL, "short", "ok"), IP),
-                ErrorCodes.ERROR_CODE_VALIDATION_FAILED);
+        for (String password : new String[]{null, "   ", "a".repeat(129), "אבגדהוזח"}) {
+            assertError(() -> service.login(new LoginRequest(EMAIL, password, "ok"), IP),
+                    ErrorCodes.ERROR_CODE_VALIDATION_FAILED);
+        }
         verifyNoInteractions(captcha, users, tokens);
+    }
+
+    @Test
+    void shortLoginPasswordIsAnOrdinaryFailureThatCountsTowardsTheCooldown() {
+        when(captcha.verify(any(), any())).thenReturn(true);
+        for (int i = 0; i < 5; i++) {
+            assertError(() -> service.login(new LoginRequest(EMAIL, "short", "ok"), IP),
+                    ErrorCodes.ERROR_CODE_INVALID_CREDENTIALS);
+        }
+        assertError(() -> service.login(new LoginRequest(EMAIL, "short", "ok"), IP),
+                ErrorCodes.ERROR_CODE_TOO_MANY_ATTEMPTS);
     }
 
     @Test

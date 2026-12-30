@@ -15,7 +15,10 @@ import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
-/** Clients receive only an error code. Logs contain the exception type, never its message (it may hold SQL). */
+/**
+ * Clients receive only an error code, and sometimes a message written for users.
+ * Logs contain the exception type, never its message (it may hold SQL).
+ */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
@@ -32,7 +35,9 @@ public class GlobalExceptionHandler {
             case ErrorCodes.ERROR_CODE_TOO_MANY_ATTEMPTS -> HttpStatus.TOO_MANY_REQUESTS;
             default -> HttpStatus.BAD_REQUEST;
         };
-        return error(status, e.getErrorCode());
+        ResponseEntity<BasicResponse> response = error(status, e.getErrorCode());
+        response.getBody().setMessage(e.getClientMessage());
+        return response;
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)

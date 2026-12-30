@@ -3,6 +3,19 @@
 Liquid Democracy server (`liquid-democracy-server`), Web Programming course project.
 Read [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) for scope and roadmap, and [docs/api-contract.md](docs/api-contract.md) for the API.
 
+## Team Agent Sync Rule (mandatory)
+
+Applies to **every** agent working in this repo, Sagi's and Noa's alike. These files are how the agents stay in sync after `git pull`.
+
+1. **Before coding:** read this whole file, `PROJECT_CONTEXT.md` and `docs/api-contract.md`.
+2. **Before finishing any feature branch:** update all three in the same branch, so they are merged together with the code:
+   - `CLAUDE.md`: the code map (section 3), and any rule or library that changed
+   - `PROJECT_CONTEXT.md`: roadmap status, decisions and AI corrections
+   - `docs/api-contract.md`: every endpoint, field, validation rule and error code that changed
+3. List only what exists in the code. Correct or remove outdated lines instead of adding contradicting ones.
+
+A feature branch is **not done** until these files match the code.
+
 ## 1. Communication & Workflow
 
 - Talk to the user in **English** (Windows/IDE terminals reverse RTL Hebrew). Code, identifiers, SQL and Git commits are also in **English**.
@@ -34,6 +47,7 @@ Requires JDK 17+ and a running PostgreSQL. Configure through `DB_URL`, `DB_USERN
 | `controllers.AuthController` | `POST /auth/register`, `/auth/login`, `/auth/logout`; `GET /auth/me`; writes the `session_token` cookie |
 | `controllers.GlobalExceptionHandler` | Maps `ApiException` and all other errors to `BasicResponse` with an HTTP status |
 | `services.AuthService` | Register, login, logout and `resolveAuthenticatedUser` |
+| `services.PasswordPolicy` | The only password rules: strict for registration, minimal for login; must match the client's `src/utils/authValidation.js` |
 | `services.CaptchaVerifier`, `GoogleRecaptchaVerifier`, `CaptchaMode` | reCAPTCHA v3 and its modes |
 | `services.LoginAttemptService` | In-memory login cooldown per email + IP |
 | `repositories.*` | `UserRepository`, `TokenRepository` |

@@ -77,7 +77,7 @@ Each phase ends with passing tests, an updated API contract and a restart check.
 
 - [ ] **Phase 0 — Prerequisite:** valid `TEAM_NAME` (set to `sagi_noa_team`); server starts; both boilerplate requests work from the client
 - [ ] **Phase 1 — Auth:** register, login, logout, current user, tokens table, password hashing, CORS with credentials
-  - [x] **1A — Server:** implemented and verified by automated tests against PostgreSQL 18; not yet reviewed or merged (branch `feat/auth-server`). A successful check against the real Google reCAPTCHA service is still untested, because it needs real keys
+  - [x] **1A — Server:** implemented and verified by automated tests against PostgreSQL 18; merged in PR #2. A successful check against the real Google reCAPTCHA service is still untested, because it needs real keys
   - [ ] **1B — Client:** register and login screens, reCAPTCHA token, `withCredentials: true`
 - [ ] **Phase 2 — Core Proposals & Voting:** create, list, server-clock states, personal vote and cancellation
 - [ ] **Phase 3 — Delegation & Counting Engine:** general delegate, transitive chains, cycle rejection, freeze at close
@@ -92,9 +92,10 @@ Each phase ends with passing tests, an updated API contract and a restart check.
 - **Startup order:** `@PostConstruct` runs before `DbUtils.createTables()`, so it must not query tables. Seed users after `createTables()`.
 - **CORS:** configured in `WebConfig` for `CORS_ALLOWED_ORIGINS`, with credentials. The client must still set `withCredentials: true` in Axios (1B).
 - **Password hashing:** `BCryptPasswordEncoder` from `spring-security-crypto` only, without the full Spring Security starter.
+- **Password policy** (same on server and client): 8–128 printable ASCII characters without spaces, at least 1 uppercase `A-Z` and at least 1 special character; no Hebrew. Enforced by `PasswordPolicy` on the server and `src/utils/authValidation.js` on the client. Login does not repeat it. Details: [docs/api-contract.md](docs/api-contract.md), section 4.
 - **Protected endpoints:** identify the user only through `AuthService.resolveAuthenticatedUser(rawCookieToken)`.
 - **reCAPTCHA modes** (`RECAPTCHA_MODE`): `auto` (default) verifies fully when `RECAPTCHA_SECRET_KEY` is set, and otherwise logs a startup warning and skips Google, so a clean copy works for grading. `strict` always verifies and rejects everything without a key. `disabled` is for tests.
-- **Running tests:** `AuthFlowIntegrationTest` needs PostgreSQL through `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`. It creates only `@auth-test.invalid` users and deletes them after each test.
+- **Running tests:** `AuthFlowIntegrationTest` and `AuthE2ETest` (real HTTP) need PostgreSQL through `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`. They create only `@auth-test.invalid` users and delete them after each test.
 
 Write the tests for each rule in the phase that introduces it; Phase 5 completes and verifies the full set.
 
@@ -207,7 +208,8 @@ sequenceDiagram
 | — | `JdbcTemplate` only | JPA / Hibernate | Course constraint; explicit SQL, more manual mapping | Fixed |
 | 2026-12-30 | Cookie session with server-side tokens table; only a SHA-256 hash of the token is stored | Stateless JWT, Bearer token | Real revocation on logout, and a DB leak exposes no usable sessions, at the cost of a DB lookup per request | Implemented |
 | 2026-12-30 | `spring-security-crypto` only | Full Spring Security starter | The auth flow stays explicit and explainable; we are responsible for the checks ourselves | Implemented |
-| 2026-12-30 | SHA-256 + Base64 before BCrypt | BCrypt directly; shorter password limit | BCrypt accepts at most 72 bytes, which a Hebrew password exceeds at 37 letters. Every allowed password (up to 128 characters) now counts in full | Implemented |
+| 2026-12-30 | SHA-256 + Base64 before BCrypt | BCrypt directly; shorter password limit | BCrypt accepts at most 72 bytes, while the policy allows 128 characters. Every allowed password (up to 128 characters) now counts in full | Implemented |
+| 2026-12-30 | Strong password policy: printable ASCII only, 8–128, with an uppercase letter and a special character | Length only (8–128, Hebrew allowed) | Prevents passwords typed by mistake with a Hebrew keyboard and very simple ones, at the cost of rejecting Hebrew passphrases. An account created earlier with a Hebrew password can no longer log in | Implemented |
 | 2026-12-30 | `recaptcha.mode=auto`: full verification with a key, logged fallback without one | Always fail closed (`strict`); committing a key | Grading runs a clean copy without keys, and secrets must not be in Git. The cost: a deployment that forgets the key has no bot protection, only the login cooldown, so public deployments must use `strict` | Implemented |
 | 2026-12-30 | Login cooldown in memory, per email + IP | DB table, per-IP lock | Simple and does not lock out shared IPs; resets on restart, works for one server instance, and one IP can still try many emails (CAPTCHA limits that) | Implemented |
 | — | Freeze results at close | Recalculate on every read | Later delegation changes cannot alter outcomes; requires careful close handling | Planned |
