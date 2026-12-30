@@ -5,7 +5,7 @@ import java.util.List;
 public class Definitions {
 
     // החליפו את שני הערכים לפני הקומפילציה. דוגמה לשם צוות במירכאות היא "team_orbit".
-    public static final String TEAM_NAME = "Sagi-Noa-Team";
+    public static final String TEAM_NAME = "sagi_noa_team";
 
     // הכניסו שמות של 2–4 חברים במירכאות, למשל "נועה לוי", "עומר כהן".
     public static final List<String> TEAM_MEMBERS = List.of("Sagi Raz", "Noa Attali");
