@@ -27,9 +27,32 @@ public class DbUtils implements ApplicationRunner {
         LOGGER.info("Team schema is ready: {}", Definitions.TEAM_NAME);
     }
 
+    // Runs on every startup: must stay idempotent and keep existing data.
+    // Names are not schema-qualified because every connection already uses the team schema.
     private void createTables() {
-        // כתבו כאן את הקוד שיוצר את הטבלאות שלכם. המתודה נקראת בכל הפעלה של השרת.
-        // ודאו שהפעלה חוזרת שומרת על המידע הקיים.
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS users (
+                    id BIGSERIAL PRIMARY KEY,
+                    email VARCHAR(255) NOT NULL UNIQUE,
+                    password_hash VARCHAR(255) NOT NULL,
+                    full_name VARCHAR(120) NOT NULL,
+                    department VARCHAR(100),
+                    dataset VARCHAR(32) NOT NULL DEFAULT 'REAL'
+                        CHECK (dataset IN ('REAL', 'SIMULATION', 'TEST_4')),
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )""");
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS tokens (
+                    id BIGSERIAL PRIMARY KEY,
+                    token_hash VARCHAR(64) NOT NULL UNIQUE,
+                    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    expires_at TIMESTAMPTZ NOT NULL,
+                    revoked BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )""");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_users_dataset ON users(dataset)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_tokens_user_id ON tokens(user_id)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_tokens_expires_at ON tokens(expires_at)");
     }
 
     public boolean isTeamSchemaActive() {

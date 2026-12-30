@@ -1,0 +1,65 @@
+package com.college.controllers;
+
+import com.college.exceptions.ApiException;
+import com.college.responses.BasicResponse;
+import com.college.utils.ErrorCodes;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.transaction.TransactionException;
+import org.springframework.web.ErrorResponse;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+/** Clients receive only an error code. Logs contain the exception type, never its message (it may hold SQL). */
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    @ExceptionHandler(ApiException.class)
+    public ResponseEntity<BasicResponse> handleApiError(ApiException e) {
+        HttpStatus status = switch (e.getErrorCode()) {
+            case ErrorCodes.ERROR_CODE_INVALID_CREDENTIALS, ErrorCodes.ERROR_CODE_INVALID_TOKEN ->
+                    HttpStatus.UNAUTHORIZED;
+            case ErrorCodes.ERROR_CODE_CAPTCHA_FAILED -> HttpStatus.FORBIDDEN;
+            case ErrorCodes.ERROR_CODE_NOT_FOUND -> HttpStatus.NOT_FOUND;
+            case ErrorCodes.ERROR_CODE_EMAIL_TAKEN -> HttpStatus.CONFLICT;
+            case ErrorCodes.ERROR_CODE_TOO_MANY_ATTEMPTS -> HttpStatus.TOO_MANY_REQUESTS;
+            default -> HttpStatus.BAD_REQUEST;
+        };
+        return error(status, e.getErrorCode());
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<BasicResponse> handleMalformedBody() {
+        return error(HttpStatus.BAD_REQUEST, ErrorCodes.ERROR_CODE_VALIDATION_FAILED);
+    }
+
+    @ExceptionHandler({DataAccessException.class, TransactionException.class})
+    public ResponseEntity<BasicResponse> handleDatabaseError(Exception e) {
+        LOGGER.error("Database error: {}", e.getClass().getSimpleName());
+        return error(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCodes.ERROR_CODE_DATABASE);
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<BasicResponse> handleOther(Exception e) {
+        // Spring's own request errors (unknown path, wrong method or content type) carry a 4xx status.
+        if (e instanceof ErrorResponse springError && springError.getStatusCode().is4xxClientError()) {
+            HttpStatusCode status = springError.getStatusCode();
+            return error(status, status.value() == HttpStatus.NOT_FOUND.value()
+                    ? ErrorCodes.ERROR_CODE_NOT_FOUND : ErrorCodes.ERROR_CODE_VALIDATION_FAILED);
+        }
+        StackTraceElement[] trace = e.getStackTrace();
+        LOGGER.error("Unexpected error: {} at {}", e.getClass().getName(), trace.length > 0 ? trace[0] : "unknown");
+        return error(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCodes.ERROR_CODE_INTERNAL);
+    }
+
+    private static ResponseEntity<BasicResponse> error(HttpStatusCode status, int errorCode) {
+        return ResponseEntity.status(status).body(new BasicResponse(false, errorCode));
+    }
+}

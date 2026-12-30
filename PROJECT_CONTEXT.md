@@ -34,20 +34,24 @@ Source for the team values: `src/main/java/com/college/utils/Definitions.java`. 
 
 Every registered member of a community is eligible for all of its proposals. Votes and delegations never cross dataset boundaries. All three datasets use the same engine. Seeding is automatic and idempotent. The "~1,200 employees" figure is background story, not the size of dataset 1.
 
-## 3. Planned Extensions — 19 points (threshold: 18)
+## 3. Planned Extensions — 18 points (threshold: 18)
 
-Each extension requires a **full demo scenario and an edge case**.
+Finalized split. Each extension requires a **full demo scenario and an edge case**.
 
-| # | Extension | Pts | Scope | Status |
-| --- | --- | --- | --- | --- |
-| 1 | Mobile App in React Native | 6 | Mobile client | **DEFERRED** until React Native is taught; do not build yet |
-| 2 | My Vote Path / המסלול של הקול שלי | 2 | Visual delegation chain showing where the vote flowed and why it stops if an intermediate delegate votes personally. Privacy rules below | Planned |
-| 3 | Uncounted Vote Alert / התראה על קול שלא נספר | 3 | Time-based alert before close when nobody in the chain has voted, with a direct vote action inside the alert | Planned |
-| 4 | Personal New User Tutorial / הדרכה אישית למשתמש חדש | 2 | Interactive: choose a delegate, guess how the vote will count, vote personally, get an explanation | Planned |
-| 5 | Saved Search in Proposals / חיפוש שמור בהצעות | 3 | Text search plus topic/date/status filters; save and reopen dynamically, including newly added matches | Planned |
-| 6 | Personal Update Center / מרכז עדכונים אישי | 3 | Updates grouped by topic, duplicate alerts merged, topic muting | Planned |
+| # | Extension | Owner | Pts | Scope | Status |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Mobile App / אפליקציית מובייל | Sagi | 6 | React Native client | **DEFERRED** until React Native is taught; do not build yet |
+| 2 | My Vote Path / המסלול של הקול שלי | Sagi | 2 | Visual delegation chain showing where the vote flowed and why it stops if an intermediate delegate votes personally. Privacy rules below | Planned |
+| 3 | Personal Notification Hub / מרכז עדכונים אישי | Sagi | 3 | Updates grouped by topic, duplicate updates merged, topic muting | Planned |
+| 4 | Influence Pyramid / פירמידת ההשפעה | Noa | 3 | Ranks delegates by the number of voters they represent, excluding their own vote | Planned |
+| 5 | Voting Power Concentration / ריכוז כוח ההצבעה | Noa | 2 | Share of the votes held by the top 3 delegates, across proposals | Planned |
+| 6 | Personal Onboarding / הדרכה אישית למשתמש חדש | Noa | 2 | Interactive practice: pick a delegate, predict the outcome, then vote directly and get an explanation | Planned |
 
-**Scoring risk:** the margin is 1 point. Without the mobile app the total is 13, so the threshold depends on completing it (or adding other extensions).
+**Totals:** Sagi 11 + Noa 7 = **18**.
+
+**Scoring risk:** there is no margin. All six extensions, including the deferred mobile app, must be completed in full to reach the threshold.
+
+**Out of scope:** only these six extensions are built. Uncounted Vote Alert and Saved Search were removed; do not implement them.
 
 ### Suggested demo and edge case
 
@@ -55,28 +59,10 @@ Each extension requires a **full demo scenario and an edge case**.
 | --- | --- | --- |
 | Mobile App | To be defined in the mobile phase | To be defined in the mobile phase |
 | My Vote Path | A → B → C, C votes, A sees the full path | B votes personally, so A's path now stops at B, with an explanation |
-| Uncounted Vote Alert | Close is near, nobody in the chain voted, user votes from the alert | A delegate votes just before the user acts, or the proposal closes first |
-| Tutorial | New user completes every step | Wrong guess gets an explanation; the tutorial never affects real votes |
-| Saved Search | Save filters, add a matching proposal, reopen and see it | A proposal's status changes, so it enters or leaves the results |
-| Update Center | Several updates grouped under one topic | The same event fires twice but appears once; a muted topic stays silent |
-
-### Update Center vs. Uncounted Vote Alert
-
-| | Personal Update Center | Uncounted Vote Alert |
-| --- | --- | --- |
-| Purpose | Routine information | Urgent: the user's vote is about to be lost |
-| Trigger | Events | Remaining time reaches the alert threshold (below) and nobody in the chain has voted |
-| Topic muting | Silences updates | **Does not silence the alert** |
-| Action | Read, mute | Vote directly inside the alert |
-
-### Uncounted Vote Alert timing
-
-The alert fires when the remaining time reaches **the last 25% of the proposal's total duration, capped at 2 hours before close**: `threshold = min(25% of (closesAt - opensAt), 2 hours)`.
-
-| Proposal duration | 25% | Alert fires before close |
-| --- | --- | --- |
-| 24 hours | 6 hours | 2 hours (capped) |
-| 4 minutes (live demo) | 1 minute | 1 minute |
+| Personal Onboarding | New user completes every step | Wrong guess gets an explanation; the tutorial never affects real votes |
+| Influence Pyramid | Several chains lead to different delegates, ranked by represented voters | A represented member votes personally, so the delegate's number drops; the delegate's own vote is never counted |
+| Voting Power Concentration | The top 3 delegates' share is shown across several proposals | Fewer than 3 delegates, or no counted votes at all (no division by zero) |
+| Personal Notification Hub | Several updates grouped under one topic | The same event fires twice but appears once; a muted topic stays silent |
 
 ### My Vote Path privacy
 
@@ -91,21 +77,68 @@ Each phase ends with passing tests, an updated API contract and a restart check.
 
 - [ ] **Phase 0 — Prerequisite:** valid `TEAM_NAME` (set to `sagi_noa_team`); server starts; both boilerplate requests work from the client
 - [ ] **Phase 1 — Auth:** register, login, logout, current user, tokens table, password hashing, CORS with credentials
+  - [x] **1A — Server:** implemented and verified by automated tests against PostgreSQL 18; not yet reviewed or merged (branch `feat/auth-server`). A successful check against the real Google reCAPTCHA service is still untested, because it needs real keys
+  - [ ] **1B — Client:** register and login screens, reCAPTCHA token, `withCredentials: true`
 - [ ] **Phase 2 — Core Proposals & Voting:** create, list, server-clock states, personal vote and cancellation
 - [ ] **Phase 3 — Delegation & Counting Engine:** general delegate, transitive chains, cycle rejection, freeze at close
 - [ ] **Phase 4 — Live Board & 1,000+ Simulation:** seeding, live updates, late-joiner sync, repeatable launches
 - [ ] **Phase 5 — 4-Member Test & Mandatory Tests:** isolated scenario and all five mandatory test groups
-- [ ] **Phase 6 — Web Extensions:** extensions 2–6
+- [ ] **Phase 6 — Web Extensions:** extensions 2–6 in section 3
 - [ ] **Phase 7 — Clean-Schema Verification:** first run on an empty schema, then restart without loss or duplication
 - [ ] **Phase 8 — Future Mobile Phase:** React Native and its auth method, only after it is taught
 
 ### Notes for the Auth phase
 
 - **Startup order:** `@PostConstruct` runs before `DbUtils.createTables()`, so it must not query tables. Seed users after `createTables()`.
-- **CORS:** the current `@CrossOrigin` does not allow credentials. Enable them for the explicit client origin, and set `withCredentials: true` in Axios.
-- **Password hashing:** no BCrypt library is in `pom.xml` yet. Choose and approve the dependency first.
+- **CORS:** configured in `WebConfig` for `CORS_ALLOWED_ORIGINS`, with credentials. The client must still set `withCredentials: true` in Axios (1B).
+- **Password hashing:** `BCryptPasswordEncoder` from `spring-security-crypto` only, without the full Spring Security starter.
+- **Protected endpoints:** identify the user only through `AuthService.resolveAuthenticatedUser(rawCookieToken)`.
+- **reCAPTCHA modes** (`RECAPTCHA_MODE`): `auto` (default) verifies fully when `RECAPTCHA_SECRET_KEY` is set, and otherwise logs a startup warning and skips Google, so a clean copy works for grading. `strict` always verifies and rejects everything without a key. `disabled` is for tests.
+- **Running tests:** `AuthFlowIntegrationTest` needs PostgreSQL through `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`. It creates only `@auth-test.invalid` users and deletes them after each test.
 
 Write the tests for each rule in the phase that introduces it; Phase 5 completes and verifies the full set.
+
+### DB master blueprint
+
+Documentation only: a table is added to `DbUtils.createTables()` **in its own phase, not earlier**. Names carry no schema prefix. All times are `TIMESTAMPTZ`; every `*_id` that points to a row is a foreign key.
+
+**Phase 1 — implemented**
+
+| Table | Columns and constraints |
+| --- | --- |
+| `users` | `id`, `email` UNIQUE, `password_hash`, `full_name`, `department`, `dataset` CHECK IN (`REAL`, `SIMULATION`, `TEST_4`) and indexed, `created_at`. No `role`: every member can publish proposals |
+| `tokens` | `id`, `token_hash` UNIQUE, `user_id` (cascade delete), `expires_at`, `revoked`, `created_at` |
+
+**Phase 2 — proposals and votes**
+
+| Table | Columns and constraints |
+| --- | --- |
+| `proposals` | `id`, `title`, `description`, `topic` NOT NULL, `created_by`, `dataset`, `is_simulation`, `opens_at`, `closes_at`, `status`; CHECK (`closes_at > opens_at`). Times are immutable after publication. See the open questions on `status` and `is_simulation` |
+| `votes` | `id`, `proposal_id`, `user_id`, `choice` CHECK IN (`FOR`, `AGAINST`), `updated_at`; UNIQUE (`proposal_id`, `user_id`). Cancelling is a hard `DELETE`, so delegation resumes immediately |
+
+**Phase 3 — delegation and frozen results**
+
+| Table | Columns and constraints |
+| --- | --- |
+| `delegations` | General delegate only: `id`, `delegator_id` UNIQUE, `delegate_id`, `updated_at`; CHECK (`delegator_id <> delegate_id`). Cycles are checked in the service, under a lock |
+| `proposal_snapshots` | `proposal_id` PK/FK, `for_votes`, `against_votes`, `direct_votes`, `delegated_votes`, `uncounted_votes`, `total_eligible`, `winner`, `closed_at` |
+| `proposal_snapshot_votes` | `proposal_id`, `user_id`, `vote_source`, `effective_choice`, `direct_delegate_id`, `terminal_voter_id`, `chain_path` (JSON array), `chain_depth` |
+
+`proposal_snapshot_votes` freezes the full chain and representation at close, so My Vote Path, Influence Pyramid and Voting Power Concentration stay accurate afterwards. **Privacy:** for a delegated vote, `effective_choice` is the delegate's direction. Never return it for real proposals; see "My Vote Path privacy".
+
+**Phase 4 — simulation**
+
+| Table | Columns and constraints |
+| --- | --- |
+| `simulation_events` | Persisted, ordered event log per simulation proposal, so late joiners and restarts get the full chronological feed. Columns are defined in Phase 4 |
+
+**Phase 6 — extensions**
+
+| Table | Columns and constraints |
+| --- | --- |
+| `notifications` | `id`, `user_id`, `proposal_id`, `topic`, `type`, `dedup_key`, `message`, `is_read`, `created_at`; UNIQUE (`user_id`, `dedup_key`) |
+| `notification_mutes` | `id`, `user_id`, `topic`, `created_at`; UNIQUE (`user_id`, `topic`) |
+| Onboarding progress | Defined by Noa with Personal Onboarding |
 
 ### 4-member scenario reference
 
@@ -140,7 +173,8 @@ It never deletes closed proposals or duplicates the 4 users. Earlier results sta
 - [x] How does a repeated 4-member run start cleanly? **A dedicated action** restores the initial delegations and creates a new open proposal; see "Repeat runs" above.
 - [ ] What happens if a new 4-member run is requested while an earlier one is still open? Restoring delegations would change the open run's counts. Suggested: reject the request until it closes.
 - [x] What may real users see in My Vote Path? **Their own chain only**, with names and step statuses but no delegate's direction; see section 3.
-- [x] When does the Uncounted Vote Alert fire? **At the last 25% of the duration, capped at 2 hours before close**; see section 3.
+- [ ] `proposals.status` in the blueprint: is it only a "finalized" marker? Open/Scheduled/Closed must be computed from the server clock, because a stored value is wrong between `closes_at` and the next job run. Decide in Phase 2.
+- [ ] `proposals.is_simulation` repeats what `dataset = 'SIMULATION'` already says and the two could disagree. Keep both only if they mean different things. Decide in Phase 2.
 
 ## 5. Grading Deliverables Log
 
@@ -171,7 +205,11 @@ sequenceDiagram
 | Date | Decision | Alternatives | Trade-offs / why | Status |
 | --- | --- | --- | --- | --- |
 | — | `JdbcTemplate` only | JPA / Hibernate | Course constraint; explicit SQL, more manual mapping | Fixed |
-| — | Cookie session with server-side tokens table | Stateless JWT, Bearer token | Real revocation on logout, at the cost of a DB lookup per request | Planned |
+| 2026-12-30 | Cookie session with server-side tokens table; only a SHA-256 hash of the token is stored | Stateless JWT, Bearer token | Real revocation on logout, and a DB leak exposes no usable sessions, at the cost of a DB lookup per request | Implemented |
+| 2026-12-30 | `spring-security-crypto` only | Full Spring Security starter | The auth flow stays explicit and explainable; we are responsible for the checks ourselves | Implemented |
+| 2026-12-30 | SHA-256 + Base64 before BCrypt | BCrypt directly; shorter password limit | BCrypt accepts at most 72 bytes, which a Hebrew password exceeds at 37 letters. Every allowed password (up to 128 characters) now counts in full | Implemented |
+| 2026-12-30 | `recaptcha.mode=auto`: full verification with a key, logged fallback without one | Always fail closed (`strict`); committing a key | Grading runs a clean copy without keys, and secrets must not be in Git. The cost: a deployment that forgets the key has no bot protection, only the login cooldown, so public deployments must use `strict` | Implemented |
+| 2026-12-30 | Login cooldown in memory, per email + IP | DB table, per-IP lock | Simple and does not lock out shared IPs; resets on restart, works for one server instance, and one IP can still try many emails (CAPTCHA limits that) | Implemented |
 | — | Freeze results at close | Recalculate on every read | Later delegation changes cannot alter outcomes; requires careful close handling | Planned |
 | | | | | |
 

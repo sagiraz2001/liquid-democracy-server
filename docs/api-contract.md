@@ -19,13 +19,23 @@ Living contract between `liquid-democracy-server` and `liquid-democracy-client`.
 
 Payload fields sit at the top level beside these two; there is no `data` wrapper.
 
-- **Errors today:** handled failures return HTTP 200 with `success: false`, so clients must check `success`. Unhandled errors (such as an unknown path) still use Spring Boot's default error format. `[PLANNED]` a global handler that returns `BasicResponse`.
-- **CORS today:** `GeneralController` allows origin `http://localhost:5173`, without credentials.
+- **Errors:** `GlobalExceptionHandler` returns every failure as `BasicResponse`, never with SQL messages or stack traces. Failures use the HTTP statuses in section 3, so Axios rejects the promise: read `error.response.data.errorCode`. Exception: `GET /get-system-info` still reports codes `1` and `2` with HTTP 200.
+- **CORS:** only the origins in `CORS_ALLOWED_ORIGINS` (default `http://localhost:5173`, comma-separated), with credentials. Methods: `GET`, `POST`, `PUT`, `DELETE`. Request headers: `Content-Type`, `Accept`. `*` is rejected at startup.
 
-### Authentication `[PLANNED]`
+### Authentication `[IMPLEMENTED]`
 
-- Session token in an `HttpOnly` cookie, validated against the server-side tokens table. Cookie name to be decided.
-- Axios must send `withCredentials: true`. The server must also allow credentials for the explicit client origin; neither is configured yet.
+- The session token travels only in this cookie. JavaScript cannot read it, and it never appears in a response body:
+
+| Attribute | Value |
+| --- | --- |
+| Name | `session_token` |
+| `HttpOnly` | Always |
+| `SameSite` | `Lax` |
+| `Path` | `/` |
+| `Max-Age` | `AUTH_COOKIE_MAX_AGE_SECONDS`, default `86400`; same lifetime as the token in the DB |
+| `Secure` | `AUTH_COOKIE_SECURE`, default `false` for local HTTP; must be `true` behind HTTPS |
+
+- Axios must send `withCredentials: true` (client side not done yet).
 - The server derives the user from the token. Requests never carry the acting user's ID or a vote weight.
 - Cookie only. Bearer tokens are deferred to the mobile phase.
 
@@ -63,52 +73,112 @@ Returns `TeamMembersResponse`, in the order defined in `Definitions.TEAM_MEMBERS
 
 ### In use `[IMPLEMENTED]`
 
-These are literals in `GeneralController`; there is no `ErrorCodes` class yet.
+Source: `com.college.utils.ErrorCodes`. Never reuse or renumber a published code.
 
-| Code | Meaning |
-| --- | --- |
-| `1` | Database access failed |
-| `2` | The active schema is not the team schema |
+| Code | Name | HTTP | Meaning |
+| --- | --- | --- | --- |
+| `1` | `ERROR_CODE_DATABASE` | 500 (200 in `/get-system-info`) | Database access failed |
+| `2` | `ERROR_CODE_WRONG_SCHEMA` | 200 | The active schema is not the team schema |
+| `3` | `ERROR_CODE_VALIDATION_FAILED` | 400, or another 4xx such as 405 / 415 | Input is missing or invalid, JSON is malformed, or the method / content type is not supported |
+| `4` | `ERROR_CODE_EMAIL_TAKEN` | 409 | Email is already registered |
+| `5` | `ERROR_CODE_INVALID_CREDENTIALS` | 401 | Login failed; does not reveal whether the email exists |
+| `6` | `ERROR_CODE_CAPTCHA_FAILED` | 403 | CAPTCHA token is missing, invalid, expired or already used, or could not be verified |
+| `7` | `ERROR_CODE_TOO_MANY_ATTEMPTS` | 429 | Temporary cooldown after repeated attempts; does not reveal whether the account exists |
+| `8` | `ERROR_CODE_INVALID_TOKEN` | 401 | Session cookie is missing, unknown, expired or revoked |
+| `9` | `ERROR_CODE_NOT_FOUND` | 404 | Path or resource does not exist or is not visible to the user |
+| `10` | `ERROR_CODE_INTERNAL` | 500 | Unexpected server error |
+
+A request from a disallowed CORS origin is rejected by Spring with a plain-text 403 before it reaches a controller.
 
 ### Planned `[PLANNED]`
 
-Numbers are assigned on implementation. Never reuse or renumber a published code.
+Numbers are assigned on implementation.
 
 | Name | Meaning |
 | --- | --- |
-| `ERROR_CODE_INVALID_TOKEN` | Token is missing, unknown, expired or revoked |
-| `ERROR_CODE_INVALID_CREDENTIALS` | Login failed; does not reveal whether the email exists |
-| `ERROR_CODE_CAPTCHA_FAILED` | CAPTCHA token is missing, invalid, expired or already used, or could not be verified |
-| `ERROR_CODE_TOO_MANY_ATTEMPTS` | Temporary cooldown after repeated attempts; does not reveal whether the account exists |
-| `ERROR_CODE_EMAIL_TAKEN` | Email is already registered |
-| `ERROR_CODE_VALIDATION_FAILED` | Input is missing or invalid |
 | `ERROR_CODE_FORBIDDEN` | Authenticated, but not permitted |
-| `ERROR_CODE_NOT_FOUND` | Resource does not exist or is not visible to the user |
 | `ERROR_CODE_NOT_ELIGIBLE` | Member belongs to a different dataset than the proposal |
 | `ERROR_CODE_PROPOSAL_NOT_OPEN` | Proposal is scheduled or closed |
 | `ERROR_CODE_PROPOSAL_IMMUTABLE` | Attempt to change published open/close times |
 | `ERROR_CODE_SELF_DELEGATION` | Member chose themselves as delegate |
 | `ERROR_CODE_DELEGATION_CYCLE` | Delegation would create a cycle; the previous delegate is preserved |
 
-## 4. Auth `[PLANNED — to be finalized per feature]`
+## 4. Auth `[IMPLEMENTED]`
+
+Source: `com.college.controllers.AuthController`. Request bodies are JSON (`Content-Type: application/json`).
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | `/register` | Create an account |
-| POST | `/login` | Credentials in the body; sets the session cookie |
-| POST | `/logout` | Clears the cookie **and** revokes the token in the DB |
-| GET | `/me` | Current user, identified from the token |
+| POST | `/auth/register` | Create an account and log in; sets the session cookie |
+| POST | `/auth/login` | Log in; sets a new session cookie |
+| POST | `/auth/logout` | Revokes the token in the DB **and** clears the cookie |
+| GET | `/auth/me` | Current user, identified from the cookie |
 
-`/register` and `/login` require a one-time `captchaToken` in the request body, verified on the server before credentials are checked. Repeated failed logins trigger a temporary cooldown.
+Success for `register`, `login` and `me` is HTTP 200 with `UserResponse`:
 
-Passwords, password hashes and tokens never appear in a response body.
+```json
+{
+  "success": true,
+  "errorCode": null,
+  "user": { "id": 1, "email": "dana@airflow.co.il", "fullName": "דנה לוי", "department": "תחזוקה" }
+}
+```
 
-## 5. Proposals & Saved Searches `[PLANNED — to be finalized per feature]`
+`department` is `null` when not provided. Every failure is `BasicResponse`, for example `{ "success": false, "errorCode": 5 }`. Passwords, password hashes and tokens never appear in a response body.
+
+### `POST /auth/register`
+
+```json
+{ "email": "dana@airflow.co.il", "password": "********", "fullName": "דנה לוי", "department": "תחזוקה", "captchaToken": "<one-time token>" }
+```
+
+| Field | Rules |
+| --- | --- |
+| `email` | Required, valid format, up to 255 characters. Trimmed and lowercased by the server |
+| `password` | Required, 8–128 characters. Not trimmed |
+| `fullName` | Required, up to 120 characters after trimming, no control characters |
+| `department` | Optional, up to 100 characters after trimming, no control characters |
+| `captchaToken` | Required when reCAPTCHA is active, otherwise ignored (see "CAPTCHA" below). One-time reCAPTCHA v3 token for action `register` |
+
+The dataset is always `REAL`; it cannot be chosen by the client. Errors: `3`, `6`, `4`.
+
+### `POST /auth/login`
+
+```json
+{ "email": "dana@airflow.co.il", "password": "********", "captchaToken": "<one-time token>" }
+```
+
+`email` and `password` follow the rules above; `captchaToken` is required when reCAPTCHA is active and must be for action `login`. Errors, in the order checked: `3`, `7`, `6`, `5`.
+
+**Cooldown:** 5 consecutive failed logins within 5 minutes for the same email and IP block further attempts for 60 seconds, even with the correct password. A successful login resets the counter. The counter is in memory, so a server restart clears it.
+
+### `POST /auth/logout`
+
+No body. Returns `{ "success": true, "errorCode": null }` and an expired cookie (`Max-Age=0`), also when there was no valid session.
+
+### `GET /auth/me`
+
+Returns `UserResponse`, or HTTP 401 with code `8`.
+
+### CAPTCHA
+
+When reCAPTCHA is active, the server verifies the token with Google before any DB access: `success` is true, `action` matches and `score` is at least `RECAPTCHA_MIN_SCORE` (default `0.7`). It fails closed: a missing token, or an unreachable Google, returns code `6`.
+
+`RECAPTCHA_MODE` decides whether it is active:
+
+| Mode | `RECAPTCHA_SECRET_KEY` set | Key not set |
+| --- | --- | --- |
+| `auto` (default) | Active | Fallback: Google is skipped, `captchaToken` is ignored, and a warning is logged at startup |
+| `strict` | Active | Every `register` and `login` returns code `6` |
+| `disabled` (tests) | Skipped | Skipped |
+
+**`captchaToken` is required whenever reCAPTCHA is active, and ignored in fallback or disabled mode**, where it may be omitted or `null`. A client without `VITE_RECAPTCHA_SITE_KEY` should skip loading reCAPTCHA and send the request without a token. The server does not announce its mode: if it is active and the client has no site key, requests fail with code `6`, so set both keys or neither.
+
+## 5. Proposals `[PLANNED — to be finalized per feature]`
 
 - Create, list and view proposals. State (Scheduled / Open / Closed) is computed by the server.
 - No endpoint edits published open/close times or closes a proposal manually.
 - Search by text, topic, date and status.
-- Save, list, reopen and delete searches. The server stores the **criteria**, not the results, so reopening includes newly added matches. Users can access only their own saved searches.
 
 Endpoints: _TBD_
 
@@ -151,11 +221,7 @@ Endpoints: _TBD_
 
 ## 9. Notifications `[PLANNED — to be finalized per feature]`
 
-**Uncounted Vote Alert:** returned when nobody in the user's chain has voted and the remaining time, by the server clock, is at most `min(25% of (closesAt - opensAt), 2 hours)`. For example: 2 hours before close for a 24-hour proposal, 1 minute for a 4-minute one. Includes what the client needs to vote directly; the vote itself goes through the normal voting endpoint and its checks. Topic muting does not affect it.
-
-**Personal Update Center:** routine updates grouped by topic, with duplicates merged. Users can mute and unmute topics.
-
-The two are returned as distinct types so the client can present them differently.
+**Personal Notification Hub:** routine updates grouped by topic, with duplicates merged. Users can mute and unmute topics.
 
 Endpoints: _TBD_
 
@@ -173,3 +239,5 @@ Endpoints: _TBD_
 | Date | Change |
 | --- | --- |
 | 2026-12-30 | Initial baseline: two existing endpoints documented; all other sections planned |
+| 2026-12-30 | Phase 1A: `/auth/*` endpoints, session cookie, credentialed CORS, `ErrorCodes` 3–10, `BasicResponse` for all errors with HTTP statuses. Paths use the `/auth` prefix instead of the earlier placeholder `/register`, `/login`, `/logout`, `/me` |
+| 2026-12-30 | `RECAPTCHA_MODE` (`auto` / `strict` / `disabled`): `captchaToken` is required only when reCAPTCHA is active. Saved Search and Uncounted Vote Alert removed from scope |
