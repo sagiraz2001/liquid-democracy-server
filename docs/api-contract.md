@@ -78,6 +78,8 @@ Numbers are assigned on implementation. Never reuse or renumber a published code
 | --- | --- |
 | `ERROR_CODE_INVALID_TOKEN` | Token is missing, unknown, expired or revoked |
 | `ERROR_CODE_INVALID_CREDENTIALS` | Login failed; does not reveal whether the email exists |
+| `ERROR_CODE_CAPTCHA_FAILED` | CAPTCHA token is missing, invalid, expired or already used, or could not be verified |
+| `ERROR_CODE_TOO_MANY_ATTEMPTS` | Temporary cooldown after repeated attempts; does not reveal whether the account exists |
 | `ERROR_CODE_EMAIL_TAKEN` | Email is already registered |
 | `ERROR_CODE_VALIDATION_FAILED` | Input is missing or invalid |
 | `ERROR_CODE_FORBIDDEN` | Authenticated, but not permitted |
@@ -96,6 +98,8 @@ Numbers are assigned on implementation. Never reuse or renumber a published code
 | POST | `/login` | Credentials in the body; sets the session cookie |
 | POST | `/logout` | Clears the cookie **and** revokes the token in the DB |
 | GET | `/me` | Current user, identified from the token |
+
+`/register` and `/login` require a one-time `captchaToken` in the request body, verified on the server before credentials are checked. Repeated failed logins trigger a temporary cooldown.
 
 Passwords, password hashes and tokens never appear in a response body.
 

@@ -27,15 +27,23 @@ Requires JDK 17+ and a running PostgreSQL. Configure through `DB_URL`, `DB_USERN
 | --- | --- |
 | `Main` | Entry point; `@EnableScheduling`; `HikariDataSource` bean that calls `Definitions.validateTeam()` and sets the connection schema to `TEAM_NAME` |
 | `utils.Definitions` | `TEAM_NAME`, `TEAM_MEMBERS`, `validateTeam()` |
-| `utils.DbUtils` | `ApplicationRunner`: creates the schema, verifies it, then calls `createTables()` (currently empty). SQL queries are centralized here |
+| `utils.DbUtils` | `ApplicationRunner`: creates the schema, verifies it, then calls `createTables()` (currently empty) |
 | `controllers.GeneralController` | `/get-system-info`, `/get-team-members` |
 | `responses.*` | `BasicResponse`, `SystemInfoResponse`, `TeamMembersResponse` |
 
 The Maven `groupId` is `com.ashcollege`, but the Java base package is `com.college`. Use `com.college`.
 
+### Layered architecture (mandatory for new code)
+
+`@RestController` → `Service` → `Repository/DAO`, called only in that direction.
+
+- **Controller:** thin; HTTP and response mapping only.
+- **Service:** business logic, validation, permissions and transactions.
+- **Repository/DAO:** the only layer with SQL. Zero SQL in controllers or services. `DbUtils` keeps schema and table setup.
+
 ## 4. Tech Stack & Hard Course Constraints
 
-- Spring Boot 3.5.16, Java 17 language level, PostgreSQL. **`JdbcTemplate` ONLY — no JPA, no Hibernate.** Always use `?` parameters; never concatenate user input into SQL.
+- Spring Boot 3.5.16, Java 17 language level, PostgreSQL. **`JdbcTemplate` ONLY — no JPA, no Hibernate.** SQL safety rules are in section 5.
 - Read `TEAM_NAME` and `TEAM_MEMBERS` from `Definitions.java`; never hard-code them elsewhere. The boilerplate creates the `TEAM_NAME` schema on startup.
 - **All** table, constraint and index creation lives in `DbUtils.createTables()`. It must be 100% idempotent (`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, ...) and preserve data across restarts. PostgreSQL has no `ADD CONSTRAINT IF NOT EXISTS`, so define constraints inside `CREATE TABLE` or guard them explicitly.
 - **Never touch `public` or any other schema.** Do not schema-qualify names; the connection already uses the team schema.
@@ -45,21 +53,48 @@ The Maven `groupId` is `com.ashcollege`, but the Java base package is `com.colle
 
 ## 5. Authentication & Security (Lectures #17 & #18)
 
+**SQL injection**
+- Parameterize **every** query (`?` or `NamedParameterJdbcTemplate`), including `LIKE`: bind the whole pattern as a value and escape `%` and `_` in user text.
+- **Never concatenate user input into SQL.** Dynamic `ORDER BY` or column names must come from a strict hard-coded allowlist; reject anything else.
+
+**Sessions, cookies & CORS**
 - **Cookie-based authentication only.** Mobile/Bearer auth is deferred: do NOT add Bearer tokens or React Native code.
 - Login is a POST with credentials in the body, never in the URL.
 - Server-side tokens table (`token`, `user_id`, `expires_at`, `revoked`). Reject missing, expired and revoked tokens. Logout has two layers: clear the browser cookie **and** revoke the token in the DB.
-- Generate tokens with a secure random source. Set the cookie `HttpOnly`, with explicit `SameSite` and `Path`, and `Secure` when served over HTTPS.
+- Generate tokens with `java.security.SecureRandom`: at least 32 random bytes, Base64URL or hex encoded. Never `java.util.Random` or predictable values.
+- Session cookie: `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age` matching `expires_at`, and `Secure` behind HTTPS. Clear it with the same attributes and `Max-Age=0`.
+- CORS: `allowCredentials(true)` with explicit frontend origin(s), **never `*`**. The current `@CrossOrigin(origins = "http://localhost:5173")` does not allow credentials; fix this in the Auth phase.
 - Use dedicated password hashing (e.g. BCrypt), never plain text or a general-purpose hash. No BCrypt library is in `pom.xml` yet; propose the dependency and get approval.
+
+**Access control (IDOR) & HTTP methods**
+- Derive the acting user only from the validated session token. **Never trust `userId`, `voterId`, `role`, `weight` or action timestamps from the client**; compute them on the server. The only client-supplied times are a new proposal's requested open/close times, which must be validated.
+- Enforce permissions on every action and ownership on every user-scoped resource: saved searches, notifications, muted topics, vote path, vote cancellation, delegation. Include the owner in the query (`WHERE id = ? AND user_id = ?`).
+- Delegates can vote only from their own account.
+- State-changing operations use `POST`, `PUT` or `DELETE`, **never `GET`**.
+
+**Validation & information leakage**
+- Validate all input on the server before any DB call, even if the client already did: required fields, maximum lengths, email format, date ranges.
+- Never expose password hashes, raw SQL errors or stack traces in responses or logs. A global exception handler returns clean `BasicResponse` errors; log a sanitized message and exception type.
+- Login failure returns one generic error, never revealing whether the email exists or the password was wrong.
 - Never commit secrets and never log passwords or tokens. DB credentials come from environment variables.
-- Always validate all input on the server before touching the DB, even if the client already validated it.
-- Always identify the user from the token, never from a client-supplied user ID. Enforce permissions on every action. Compute vote weights server-side; ignore any client-supplied weight. Delegates can vote only from their own account.
 - **Privacy:** voter names next to vote choices may ONLY be shown for simulated users in simulation mode. Never leak a real user's private choice through responses, errors, logs, live updates or the vote path.
-- Cookies need CORS credentials with an explicit origin. The current `@CrossOrigin(origins = "http://localhost:5173")` does not allow credentials; add this in the Auth phase and never use a wildcard origin.
+
+**Bot & brute-force protection (`/register`, `/login`)**
+- Layered defense, in this order: input validation → rate limit → CAPTCHA → credentials query.
+- **Never trust a client flag** such as `passed=true`. The client sends a one-time `captchaToken`, and the server verifies it with the provider **before querying the DB for credentials**. A missing, invalid, expired or reused token is rejected; if the provider is unreachable, reject rather than skip the check.
+- Keep verification behind an interface (e.g. `CaptchaVerifier`). Keys come only from environment variables or ignored local config, never from code or Git.
+- Tests use a mock verifier enabled only by the test profile (`application-test.properties`, no real keys). It must never be active in a normal run.
+- Apply a short, automatically expiring cooldown after repeated failed logins, keyed by account and IP together, with only a looser limit per IP. Never permanently lock out a shared IP. The response must not reveal whether the account exists.
+
+**Transactions & race conditions**
+- Use `@Transactional` on service methods **together with** DB constraints (`UNIQUE`, `FOREIGN KEY`, `CHECK`). At minimum: one vote per member per proposal, one delegate per member, no self-delegation.
+- Constraints cannot detect multi-member cycles, and two simultaneous changes can each look valid. Take a per-dataset lock before the cycle check, and hold it until commit.
+- Lock wherever votes, delegation changes and closing can race. Map constraint violations to a clean error code.
 
 ## 6. Core Domain Rules
 
 **Proposals**
-- States Scheduled / Open / Closed are governed strictly by the server clock. Open means `opensAt <= now < closesAt`.
+- The server clock is the sole source of truth for status (Scheduled / Open / Closed). Open means `opensAt <= now < closesAt`.
 - Open/close timestamps cannot be modified after publication, and nobody can close a proposal manually.
 - Use one injectable `java.time.Clock` for all time decisions, so boundaries are testable.
 
@@ -76,10 +111,9 @@ The Maven `groupId` is `com.ashcollege`, but the Java base package is `com.colle
 - Count each eligible member at most once. A chain with no personal vote at its end is uncounted.
 - Freeze final results at close. Later delegation changes never alter closed outcomes, later vote changes are rejected, and results survive restarts.
 - Freezing must reflect the state *at `closesAt`*, not when a scheduled job happens to run. Before applying any delegation change, finalize every proposal already past its close time, in the same transaction. On startup, finalize overdue proposals before accepting changes.
-- Enforce one vote per member per proposal with a DB unique constraint. Use transactions and locking where votes, delegation changes and closing can race.
 
 **Simulation**
-- Uses the exact same voting, delegation, counting and closing engine as real votes. No parallel implementation.
+- **Single source of truth:** one delegation, counting and closing engine serves real votes, the 1,000+ simulation and the 4-member scenario. Never duplicate counting logic.
 - Simulation data is strictly isolated from real community votes and from the 4-member scenario.
 
 ## 7. Mandatory Automated Tests (`spring-boot-starter-test`)
