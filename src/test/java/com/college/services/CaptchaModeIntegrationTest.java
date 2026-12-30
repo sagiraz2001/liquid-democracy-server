@@ -88,7 +88,7 @@ class CaptchaModeIntegrationTest {
             MockMvc mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) context.getSourceApplicationContext())
                     .build();
             mvc.perform(post("/auth/register").contentType(MediaType.APPLICATION_JSON).content("""
-                            {"email":"dana@airflow.co.il","password":"correct-horse","fullName":"Dana"}"""))
+                            {"email":"dana@airflow.co.il","password":"AirFlow!2026","fullName":"Dana"}"""))
                     .andExpect(status().is(httpStatus))
                     .andExpect(jsonPath("$.errorCode").value(errorCode));
         });

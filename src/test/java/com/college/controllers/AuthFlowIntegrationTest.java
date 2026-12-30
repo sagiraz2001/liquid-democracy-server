@@ -47,7 +47,7 @@ class AuthFlowIntegrationTest {
 
     // Reserved domain: cleanup can only ever match users created by this class.
     private static final String TEST_DOMAIN = "@auth-test.invalid";
-    private static final String PASSWORD = "correct-horse";
+    private static final String PASSWORD = "AirFlow!2026";
     private static final String COOKIE = "session_token";
     private static final String ORIGIN = "http://localhost:5173";
 
@@ -118,11 +118,11 @@ class AuthFlowIntegrationTest {
 
     @Test
     void longestAllowedPasswordWorksAndIsNotTruncated() throws Exception {
-        // 128 Hebrew letters are 256 bytes, while BCrypt alone reads only 72.
-        String longPassword = "א".repeat(128);
+        // BCrypt alone reads only 72 bytes, so it would miss a different last character.
+        String longPassword = "A!" + "a".repeat(126);
         register(email, longPassword).andExpect(status().isOk());
         login(email, longPassword).andExpect(status().isOk());
-        login(email, "א".repeat(127) + "ב").andExpect(status().isUnauthorized());
+        login(email, "A!" + "a".repeat(125) + "b").andExpect(status().isUnauthorized());
     }
 
     @Test

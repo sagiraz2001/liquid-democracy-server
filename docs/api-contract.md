@@ -16,6 +16,7 @@ Living contract between `liquid-democracy-server` and `liquid-democracy-client`.
 | --- | --- | --- |
 | `success` | boolean | Whether the request succeeded |
 | `errorCode` | integer or `null` | `null` on success, otherwise a code from section 3 |
+| `message` | string, optional | Hebrew explanation for the user. Present only where an endpoint documents it (currently a rejected password in `POST /auth/register`), otherwise the field is absent. Base logic on `errorCode`, never on this text |
 
 Payload fields sit at the top level beside these two; there is no `data` wrapper.
 
@@ -135,12 +136,25 @@ Success for `register`, `login` and `me` is HTTP 200 with `UserResponse`:
 | Field | Rules |
 | --- | --- |
 | `email` | Required, valid format, up to 255 characters. Trimmed and lowercased by the server |
-| `password` | Required, 8–128 characters. Not trimmed |
+| `password` | Required, must meet the password policy below. Not trimmed |
 | `fullName` | Required, up to 120 characters after trimming, no control characters |
 | `department` | Optional, up to 100 characters after trimming, no control characters |
 | `captchaToken` | Required when reCAPTCHA is active, otherwise ignored (see "CAPTCHA" below). One-time reCAPTCHA v3 token for action `register` |
 
 The dataset is always `REAL`; it cannot be chosen by the client. Errors: `3`, `6`, `4`.
+
+**Password policy** (server: `PasswordPolicy`; client: `src/utils/authValidation.js`; change both together):
+
+- 8–128 characters, inclusive
+- Only printable ASCII without spaces (`[\x21-\x7E]`): no Hebrew, other non-English letters, emoji, spaces, tabs or newlines
+- At least 1 uppercase English letter (`A-Z`)
+- At least 1 special character: any allowed character that is not `A-Z`, `a-z` or `0-9`
+
+Lowercase letters and digits are not required. A violation returns HTTP 400 before CAPTCHA, hashing or any DB access, with the first reason found in `message`:
+
+```json
+{ "success": false, "errorCode": 3, "message": "חסרה בסיסמה אות גדולה באנגלית (A-Z)." }
+```
 
 ### `POST /auth/login`
 
@@ -148,7 +162,7 @@ The dataset is always `REAL`; it cannot be chosen by the client. Errors: `3`, `6
 { "email": "dana@airflow.co.il", "password": "********", "captchaToken": "<one-time token>" }
 ```
 
-`email` and `password` follow the rules above; `captchaToken` is required when reCAPTCHA is active and must be for action `login`. Errors, in the order checked: `3`, `7`, `6`, `5`.
+`email` follows the rules above. `password` must not be blank, must be ASCII and have up to 128 characters, otherwise code `3`; this check runs before the cooldown and any DB access, so it is the same for every email. Login does not repeat the registration policy: a short or weak password is simply wrong (code `5`) and counts towards the cooldown. `captchaToken` is required when reCAPTCHA is active and must be for action `login`. Errors, in the order checked: `3`, `7`, `6`, `5`.
 
 **Cooldown:** 5 consecutive failed logins within 5 minutes for the same email and IP block further attempts for 60 seconds, even with the correct password. A successful login resets the counter. The counter is in memory, so a server restart clears it.
 

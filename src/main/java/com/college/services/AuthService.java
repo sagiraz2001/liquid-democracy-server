@@ -33,8 +33,6 @@ public class AuthService {
     private static final Pattern EMAIL_PATTERN =
             Pattern.compile("[a-z0-9._%+'-]+@[a-z0-9-]+(\\.[a-z0-9-]+)+");
     private static final int MAX_EMAIL_LENGTH = 255;
-    private static final int MIN_PASSWORD_LENGTH = 8;
-    private static final int MAX_PASSWORD_LENGTH = 128;
     private static final int MAX_NAME_LENGTH = 120;
     private static final int MAX_DEPARTMENT_LENGTH = 100;
     private static final int TOKEN_BYTES = 32;
@@ -63,7 +61,10 @@ public class AuthService {
 
     public AuthSession register(RegisterRequest request) {
         String email = validEmail(request.email());
-        requireValidPassword(request.password());
+        String passwordError = PasswordPolicy.registrationError(request.password());
+        if (passwordError != null) {
+            throw new ApiException(ErrorCodes.ERROR_CODE_VALIDATION_FAILED, passwordError);
+        }
         String fullName = validText(request.fullName(), MAX_NAME_LENGTH);
         if (fullName == null) {
             throw new ApiException(ErrorCodes.ERROR_CODE_VALIDATION_FAILED);
@@ -84,7 +85,9 @@ public class AuthService {
 
     public AuthSession login(LoginRequest request, String clientIp) {
         String email = validEmail(request.email());
-        requireValidPassword(request.password());
+        if (!PasswordPolicy.isAllowedForLogin(request.password())) {
+            throw new ApiException(ErrorCodes.ERROR_CODE_VALIDATION_FAILED);
+        }
         if (loginAttemptService.isBlocked(email, clientIp)) {
             throw new ApiException(ErrorCodes.ERROR_CODE_TOO_MANY_ATTEMPTS);
         }
@@ -140,12 +143,6 @@ public class AuthService {
             throw new ApiException(ErrorCodes.ERROR_CODE_VALIDATION_FAILED);
         }
         return email;
-    }
-
-    private static void requireValidPassword(String password) {
-        if (password == null || password.length() < MIN_PASSWORD_LENGTH || password.length() > MAX_PASSWORD_LENGTH) {
-            throw new ApiException(ErrorCodes.ERROR_CODE_VALIDATION_FAILED);
-        }
     }
 
     /** Returns trimmed text, or null when empty. */
