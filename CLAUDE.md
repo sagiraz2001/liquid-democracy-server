@@ -27,9 +27,18 @@ Requires JDK 17+ and a running PostgreSQL. Configure through `DB_URL`, `DB_USERN
 | --- | --- |
 | `Main` | Entry point; `@EnableScheduling`; `HikariDataSource` bean that calls `Definitions.validateTeam()` and sets the connection schema to `TEAM_NAME` |
 | `utils.Definitions` | `TEAM_NAME`, `TEAM_MEMBERS`, `validateTeam()` |
-| `utils.DbUtils` | `ApplicationRunner`: creates the schema, verifies it, then calls `createTables()` (currently empty) |
+| `utils.DbUtils` | `ApplicationRunner`: creates the schema, verifies it, then calls `createTables()` (currently `users` and `tokens`; later tables are added only in their own phase, see the DB blueprint in `PROJECT_CONTEXT.md`) |
+| `utils.ErrorCodes` | All `ERROR_CODE_*` integers; must match `docs/api-contract.md` |
+| `config.WebConfig` | The only CORS configuration; the shared `Clock` bean |
 | `controllers.GeneralController` | `/get-system-info`, `/get-team-members` |
-| `responses.*` | `BasicResponse`, `SystemInfoResponse`, `TeamMembersResponse` |
+| `controllers.AuthController` | `POST /auth/register`, `/auth/login`, `/auth/logout`; `GET /auth/me`; writes the `session_token` cookie |
+| `controllers.GlobalExceptionHandler` | Maps `ApiException` and all other errors to `BasicResponse` with an HTTP status |
+| `services.AuthService` | Register, login, logout and `resolveAuthenticatedUser` |
+| `services.CaptchaVerifier`, `GoogleRecaptchaVerifier`, `CaptchaMode` | reCAPTCHA v3 and its modes |
+| `services.LoginAttemptService` | In-memory login cooldown per email + IP |
+| `repositories.*` | `UserRepository`, `TokenRepository` |
+| `models.*`, `requests.*`, `exceptions.ApiException` | Internal records, request bodies, expected failures |
+| `responses.*` | `BasicResponse`, `SystemInfoResponse`, `TeamMembersResponse`, `UserResponse`, `UserDto` |
 
 The Maven `groupId` is `com.ashcollege`, but the Java base package is `com.college`. Use `com.college`.
 
@@ -60,15 +69,17 @@ The Maven `groupId` is `com.ashcollege`, but the Java base package is `com.colle
 **Sessions, cookies & CORS**
 - **Cookie-based authentication only.** Mobile/Bearer auth is deferred: do NOT add Bearer tokens or React Native code.
 - Login is a POST with credentials in the body, never in the URL.
-- Server-side tokens table (`token`, `user_id`, `expires_at`, `revoked`). Reject missing, expired and revoked tokens. Logout has two layers: clear the browser cookie **and** revoke the token in the DB.
+- Auth endpoints live under `/auth/*`. Group the endpoints of a new feature under one resource prefix in the same way.
+- **Single source of truth for identity:** every protected endpoint reads the `session_token` cookie and calls `AuthService.resolveAuthenticatedUser(rawCookieToken)`. Never query `tokens` or parse the cookie value anywhere else.
+- Server-side `tokens` table (`token_hash`, `user_id`, `expires_at`, `revoked`); only the SHA-256 hash is stored, never the raw token. Reject missing, expired and revoked tokens. Logout has two layers: clear the browser cookie **and** revoke the token in the DB.
 - Generate tokens with `java.security.SecureRandom`: at least 32 random bytes, Base64URL or hex encoded. Never `java.util.Random` or predictable values.
 - Session cookie: `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age` matching `expires_at`, and `Secure` behind HTTPS. Clear it with the same attributes and `Max-Age=0`.
-- CORS: `allowCredentials(true)` with explicit frontend origin(s), **never `*`**. The current `@CrossOrigin(origins = "http://localhost:5173")` does not allow credentials; fix this in the Auth phase.
-- Use dedicated password hashing (e.g. BCrypt), never plain text or a general-purpose hash. No BCrypt library is in `pom.xml` yet; propose the dependency and get approval.
+- CORS: configured once, in `WebConfig`, from `CORS_ALLOWED_ORIGINS`, with `allowCredentials(true)` and explicit origins, **never `*`**. Do not add `@CrossOrigin` to controllers; new request headers or methods are allowed there.
+- Passwords: `BCryptPasswordEncoder` from `spring-security-crypto` (do not add the full Spring Security starter), applied to Base64(SHA-256(password)) because BCrypt accepts at most 72 bytes. Go through `AuthService`; never pass raw digest bytes, which may contain null bytes. Never store plain text or a general-purpose hash.
 
 **Access control (IDOR) & HTTP methods**
 - Derive the acting user only from the validated session token. **Never trust `userId`, `voterId`, `role`, `weight` or action timestamps from the client**; compute them on the server. The only client-supplied times are a new proposal's requested open/close times, which must be validated.
-- Enforce permissions on every action and ownership on every user-scoped resource: saved searches, notifications, muted topics, vote path, vote cancellation, delegation. Include the owner in the query (`WHERE id = ? AND user_id = ?`).
+- Enforce permissions on every action and ownership on every user-scoped resource: notifications, muted topics, vote path, vote cancellation, delegation. Include the owner in the query (`WHERE id = ? AND user_id = ?`).
 - Delegates can vote only from their own account.
 - State-changing operations use `POST`, `PUT` or `DELETE`, **never `GET`**.
 
@@ -81,9 +92,10 @@ The Maven `groupId` is `com.ashcollege`, but the Java base package is `com.colle
 
 **Bot & brute-force protection (`/register`, `/login`)**
 - Layered defense, in this order: input validation → rate limit → CAPTCHA → credentials query.
-- **Never trust a client flag** such as `passed=true`. The client sends a one-time `captchaToken`, and the server verifies it with the provider **before querying the DB for credentials**. A missing, invalid, expired or reused token is rejected; if the provider is unreachable, reject rather than skip the check.
+- **Never trust a client flag** such as `passed=true`. When reCAPTCHA is active, the client sends a one-time `captchaToken`, and the server verifies it with the provider **before querying the DB for credentials**. A missing, invalid, expired or reused token is rejected; if the provider is unreachable, reject rather than skip the check.
+- `RECAPTCHA_MODE`: `auto` (default) is active when `RECAPTCHA_SECRET_KEY` is set. Without a key it logs a startup warning and skips Google, so a clean copy works for grading. `strict` always verifies and rejects without a key; use it for any public deployment. `disabled` is for tests. Never add another way to skip verification.
 - Keep verification behind an interface (e.g. `CaptchaVerifier`). Keys come only from environment variables or ignored local config, never from code or Git.
-- Tests use a mock verifier enabled only by the test profile (`application-test.properties`, no real keys). It must never be active in a normal run.
+- Tests use `recaptcha.mode=disabled` from the test profile (`application-test.properties`, no real keys) or a mocked `CaptchaVerifier`. Never use `disabled` in a normal run.
 - Apply a short, automatically expiring cooldown after repeated failed logins, keyed by account and IP together, with only a looser limit per IP. Never permanently lock out a shared IP. The response must not reveal whether the account exists.
 
 **Transactions & race conditions**

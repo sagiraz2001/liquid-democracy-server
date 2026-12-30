@@ -5,15 +5,14 @@ import com.college.responses.SystemInfoResponse;
 import com.college.responses.TeamMembersResponse;
 import com.college.utils.DbUtils;
 import com.college.utils.Definitions;
+import com.college.utils.ErrorCodes;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
-import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@CrossOrigin(origins = "http://localhost:5173")
 public class GeneralController {
 
     @Autowired
@@ -26,9 +25,9 @@ public class GeneralController {
                 return new SystemInfoResponse(Definitions.TEAM_NAME);
             }
         } catch (DataAccessException e) {
-            return new BasicResponse(false, 1);
+            return new BasicResponse(false, ErrorCodes.ERROR_CODE_DATABASE);
         }
-        return new BasicResponse(false, 2);
+        return new BasicResponse(false, ErrorCodes.ERROR_CODE_WRONG_SCHEMA);
     }
 
     @RequestMapping(value = "/get-team-members", method = RequestMethod.GET)
