@@ -34,4 +34,8 @@ public class TokenRepository {
     public void revoke(String tokenHash) {
         jdbcTemplate.update("UPDATE tokens SET revoked = TRUE WHERE token_hash = ?", tokenHash);
     }
+
+    public void deleteExpired() {
+        jdbcTemplate.update("DELETE FROM tokens WHERE expires_at <= NOW()");
+    }
 }

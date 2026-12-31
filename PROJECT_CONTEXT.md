@@ -95,7 +95,7 @@ Each phase ends with passing tests, an updated API contract and a restart check.
 - **Password policy** (same on server and client): 8–128 printable ASCII characters without spaces, at least 1 uppercase `A-Z` and at least 1 special character; no Hebrew. Enforced by `PasswordPolicy` on the server and `src/utils/authValidation.js` on the client. Login does not repeat it. Details: [docs/api-contract.md](docs/api-contract.md), section 4.
 - **Protected endpoints:** identify the user only through `AuthService.resolveAuthenticatedUser(rawCookieToken)`.
 - **reCAPTCHA modes** (`RECAPTCHA_MODE`): `auto` (default) verifies fully when `RECAPTCHA_SECRET_KEY` is set, and otherwise logs a startup warning and skips Google, so a clean copy works for grading. `strict` always verifies and rejects everything without a key. `disabled` is for tests.
-- **Running tests:** `AuthFlowIntegrationTest` and `AuthE2ETest` (real HTTP) need PostgreSQL through `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`. They create only `@auth-test.invalid` users and delete them after each test.
+- **Running tests:** `AuthFlowIntegrationTest`, `AuthE2ETest` and the attack tests in `com.college.security` (real HTTP) need PostgreSQL through `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`. They create only `@auth-test.invalid` users and delete them after each test.
 
 Write the tests for each rule in the phase that introduces it; Phase 5 completes and verifies the full set.
 
@@ -211,7 +211,11 @@ sequenceDiagram
 | 2026-12-30 | SHA-256 + Base64 before BCrypt | BCrypt directly; shorter password limit | BCrypt accepts at most 72 bytes, while the policy allows 128 characters. Every allowed password (up to 128 characters) now counts in full | Implemented |
 | 2026-12-30 | Strong password policy: printable ASCII only, 8–128, with an uppercase letter and a special character | Length only (8–128, Hebrew allowed) | Prevents passwords typed by mistake with a Hebrew keyboard and very simple ones, at the cost of rejecting Hebrew passphrases. An account created earlier with a Hebrew password can no longer log in | Implemented |
 | 2026-12-30 | `recaptcha.mode=auto`: full verification with a key, logged fallback without one | Always fail closed (`strict`); committing a key | Grading runs a clean copy without keys, and secrets must not be in Git. The cost: a deployment that forgets the key has no bot protection, only the login cooldown, so public deployments must use `strict` | Implemented |
-| 2026-12-30 | Login cooldown in memory, per email + IP | DB table, per-IP lock | Simple and does not lock out shared IPs; resets on restart, works for one server instance, and one IP can still try many emails (CAPTCHA limits that) | Implemented |
+| 2026-12-30 | Login cooldown in memory, per email + IP | DB table, per-IP lock | Simple and does not lock out shared IPs; resets on restart, works for one server instance | Implemented |
+| 2026-12-31 | Count a login attempt before checking the password, not after | Check the cooldown first and record failures afterwards | An attack test showed that 30 simultaneous guesses all passed the 5-attempt limit, because none was counted before BCrypt finished | Implemented |
+| 2026-12-31 | Loose limit per IP: 60 logins and 30 registrations a minute | None; a strict limit | Stops password spraying and mass registration, while a shared office or classroom address still works. In memory, like the cooldown | Implemented |
+| 2026-12-31 | A new login revokes the session it replaces in the same browser | Leave it valid until it expires | A replaced cookie could otherwise be reused for up to 24 hours; other devices stay logged in | Implemented |
+| 2026-12-31 | Reject bodies over 16 KB before reading them | Tomcat's default | Tomcat limits only form bodies, so a huge JSON body could fill the memory | Implemented |
 | — | Freeze results at close | Recalculate on every read | Later delegation changes cannot alter outcomes; requires careful close handling | Planned |
 | | | | | |
 
@@ -221,6 +225,8 @@ Record real events only, including cases where the AI was wrong.
 
 | Date | Task | What the AI proposed | How we verified it | What we changed and why |
 | --- | --- | --- | --- | --- |
+| 2026-12-31 | Auth endpoints | Read the session cookie as `@CookieValue String` | Test plan case BE-18 sent `%u0041` and got an error 500 | Read it as a `Cookie`, which is not URL-decoded, so junk is simply an invalid token (401) |
+| 2026-12-31 | Email validation | A server pattern looser than the client's | Test plan case BE-09 registered `test..1@a.com` | Use the client's rule on the server too |
 | | | | | |
 
 ## 6. Installed Tooling Summary

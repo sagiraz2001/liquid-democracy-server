@@ -22,6 +22,7 @@ Payload fields sit at the top level beside these two; there is no `data` wrapper
 
 - **Errors:** `GlobalExceptionHandler` returns every failure as `BasicResponse`, never with SQL messages or stack traces. Failures use the HTTP statuses in section 3, so Axios rejects the promise: read `error.response.data.errorCode`. Exception: `GET /get-system-info` still reports codes `1` and `2` with HTTP 200.
 - **CORS:** only the origins in `CORS_ALLOWED_ORIGINS` (default `http://localhost:5173`, comma-separated), with credentials. Methods: `GET`, `POST`, `PUT`, `DELETE`. Request headers: `Content-Type`, `Accept`. `*` is rejected at startup.
+- **Security headers:** every response has `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a `Content-Security-Policy` that allows nothing. `Strict-Transport-Security` is added when `AUTH_COOKIE_SECURE=true`.
 
 ### Authentication `[IMPLEMENTED]`
 
@@ -33,7 +34,7 @@ Payload fields sit at the top level beside these two; there is no `data` wrapper
 | `HttpOnly` | Always |
 | `SameSite` | `Lax` |
 | `Path` | `/` |
-| `Max-Age` | `AUTH_COOKIE_MAX_AGE_SECONDS`, default `86400`; same lifetime as the token in the DB |
+| `Max-Age` | `AUTH_COOKIE_MAX_AGE_SECONDS`, default `86400` (24 hours), at most 7 days; same lifetime as the token in the DB |
 | `Secure` | `AUTH_COOKIE_SECURE`, default `false` for local HTTP; must be `true` behind HTTPS |
 
 - Axios must send `withCredentials: true` (client side not done yet).
@@ -80,11 +81,11 @@ Source: `com.college.utils.ErrorCodes`. Never reuse or renumber a published code
 | --- | --- | --- | --- |
 | `1` | `ERROR_CODE_DATABASE` | 500 (200 in `/get-system-info`) | Database access failed |
 | `2` | `ERROR_CODE_WRONG_SCHEMA` | 200 | The active schema is not the team schema |
-| `3` | `ERROR_CODE_VALIDATION_FAILED` | 400, or another 4xx such as 405 / 415 | Input is missing or invalid, JSON is malformed, or the method / content type is not supported |
+| `3` | `ERROR_CODE_VALIDATION_FAILED` | 400, or another 4xx such as 405 / 411 / 413 / 415 | Input is missing or invalid, JSON is malformed, the method / content type is not supported, or the body is over 16 KB (413) or has no `Content-Length` (411) |
 | `4` | `ERROR_CODE_EMAIL_TAKEN` | 409 | Email is already registered |
 | `5` | `ERROR_CODE_INVALID_CREDENTIALS` | 401 | Login failed; does not reveal whether the email exists |
 | `6` | `ERROR_CODE_CAPTCHA_FAILED` | 403 | CAPTCHA token is missing, invalid, expired or already used, or could not be verified |
-| `7` | `ERROR_CODE_TOO_MANY_ATTEMPTS` | 429 | Temporary cooldown after repeated attempts; does not reveal whether the account exists |
+| `7` | `ERROR_CODE_TOO_MANY_ATTEMPTS` | 429 | Temporary cooldown after repeated failed logins, or too many requests from one IP address; does not reveal whether the account exists |
 | `8` | `ERROR_CODE_INVALID_TOKEN` | 401 | Session cookie is missing, unknown, expired or revoked |
 | `9` | `ERROR_CODE_NOT_FOUND` | 404 | Path or resource does not exist or is not visible to the user |
 | `10` | `ERROR_CODE_INTERNAL` | 500 | Unexpected server error |
@@ -135,13 +136,15 @@ Success for `register`, `login` and `me` is HTTP 200 with `UserResponse`:
 
 | Field | Rules |
 | --- | --- |
-| `email` | Required, valid format, up to 255 characters. Trimmed and lowercased by the server |
+| `email` | Required, up to 255 characters, same format as the client: no leading, trailing or doubled dots, and a domain with a TLD of at least 2 characters. Trimmed and lowercased by the server |
 | `password` | Required, must meet the password policy below. Not trimmed |
-| `fullName` | Required, up to 120 characters after trimming, no control characters |
-| `department` | Optional, up to 100 characters after trimming, no control characters |
+| `fullName` | Required, up to 120 characters after trimming, no control characters. Invisible and direction-changing characters are removed |
+| `department` | Optional, up to 100 characters; cleaned like `fullName` |
 | `captchaToken` | Required when reCAPTCHA is active, otherwise ignored (see "CAPTCHA" below). One-time reCAPTCHA v3 token for action `register` |
 
-The dataset is always `REAL`; it cannot be chosen by the client. Errors: `3`, `6`, `4`.
+The dataset is always `REAL`; it cannot be chosen by the client; unknown fields are ignored. Errors, in the order checked: `3`, `7`, `6`, `4`.
+
+**Limit per IP:** 30 valid registration requests per minute (`AUTH_REGISTER_PER_MINUTE`), then code `7`.
 
 **Password policy** (server: `PasswordPolicy`; client: `src/utils/authValidation.js`; change both together):
 
@@ -165,6 +168,10 @@ Lowercase letters and digits are not required. A violation returns HTTP 400 befo
 `email` follows the rules above. `password` must not be blank, must be ASCII and have up to 128 characters, otherwise code `3`; this check runs before the cooldown and any DB access, so it is the same for every email. Login does not repeat the registration policy: a short or weak password is simply wrong (code `5`) and counts towards the cooldown. `captchaToken` is required when reCAPTCHA is active and must be for action `login`. Errors, in the order checked: `3`, `7`, `6`, `5`.
 
 **Cooldown:** 5 consecutive failed logins within 5 minutes for the same email and IP block further attempts for 60 seconds, even with the correct password. A successful login resets the counter. The counter is in memory, so a server restart clears it.
+
+**Limit per IP:** 60 login requests per minute (`AUTH_LOGIN_PER_MINUTE`), then code `7`, whichever emails are used.
+
+**One session per browser:** if a login or registration succeeds while the request carries an older session cookie, that older session is revoked. Sessions in other browsers stay open.
 
 ### `POST /auth/logout`
 

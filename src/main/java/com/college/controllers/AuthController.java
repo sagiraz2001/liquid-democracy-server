@@ -7,6 +7,7 @@ import com.college.responses.BasicResponse;
 import com.college.responses.UserDto;
 import com.college.responses.UserResponse;
 import com.college.services.AuthService;
+import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
@@ -33,29 +34,43 @@ public class AuthController {
     }
 
     @RequestMapping(value = "/register", method = RequestMethod.POST)
-    public ResponseEntity<BasicResponse> register(@RequestBody RegisterRequest request) {
-        return sessionResponse(authService.register(request));
+    public ResponseEntity<BasicResponse> register(
+            @RequestBody RegisterRequest request, HttpServletRequest httpRequest,
+            @CookieValue(name = SESSION_COOKIE, required = false) Cookie previousCookie) {
+        return replaceSession(previousCookie, authService.register(request, httpRequest.getRemoteAddr()));
     }
 
     @RequestMapping(value = "/login", method = RequestMethod.POST)
-    public ResponseEntity<BasicResponse> login(@RequestBody LoginRequest request, HttpServletRequest httpRequest) {
+    public ResponseEntity<BasicResponse> login(
+            @RequestBody LoginRequest request, HttpServletRequest httpRequest,
+            @CookieValue(name = SESSION_COOKIE, required = false) Cookie previousCookie) {
         // getRemoteAddr and not X-Forwarded-For, which any client can forge.
-        return sessionResponse(authService.login(request, httpRequest.getRemoteAddr()));
+        return replaceSession(previousCookie, authService.login(request, httpRequest.getRemoteAddr()));
     }
 
     @RequestMapping(value = "/logout", method = RequestMethod.POST)
     public ResponseEntity<BasicResponse> logout(
-            @CookieValue(name = SESSION_COOKIE, required = false) String rawToken) {
-        authService.logout(rawToken);
+            @CookieValue(name = SESSION_COOKIE, required = false) Cookie cookie) {
+        authService.logout(rawToken(cookie));
         return withCookie("", 0, new BasicResponse(true, null));
     }
 
     @RequestMapping(value = "/me", method = RequestMethod.GET)
-    public UserResponse me(@CookieValue(name = SESSION_COOKIE, required = false) String rawToken) {
-        return new UserResponse(UserDto.from(authService.resolveAuthenticatedUser(rawToken)));
+    public UserResponse me(@CookieValue(name = SESSION_COOKIE, required = false) Cookie cookie) {
+        return new UserResponse(UserDto.from(authService.resolveAuthenticatedUser(rawToken(cookie))));
     }
 
-    private ResponseEntity<BasicResponse> sessionResponse(AuthSession session) {
+    /**
+     * The cookie is read as a Cookie and not as a String, because Spring URL-decodes a String and answers
+     * a badly encoded one, such as %u0041, with an error 500.
+     */
+    private static String rawToken(Cookie cookie) {
+        return cookie == null ? null : cookie.getValue();
+    }
+
+    /** The browser is about to lose its previous cookie, so that session must not stay valid. */
+    private ResponseEntity<BasicResponse> replaceSession(Cookie previousCookie, AuthSession session) {
+        authService.logout(rawToken(previousCookie));
         return withCookie(session.rawToken(), session.maxAgeSeconds(), new UserResponse(UserDto.from(session.user())));
     }
 
