@@ -10,9 +10,9 @@ import java.time.Instant;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Limits requests per IP address in windows of one minute. It is loose, because a whole office can share
+ * Limits requests in windows of one minute. The limit per IP address is loose, because a whole office can share
  * one address. It stops mass registration and trying one password on many emails, which the cooldown
- * per email (LoginAttemptService) does not see.
+ * per email (LoginAttemptService) does not see. Publishing proposals also has a stricter limit per user.
  */
 @Service
 public class IpRateLimiter {
@@ -23,21 +23,33 @@ public class IpRateLimiter {
     private final Clock clock;
     private final int loginsPerMinute;
     private final int registrationsPerMinute;
+    private final int proposalsPerUser;
+    private final int proposalsPerIp;
 
     public IpRateLimiter(Clock clock,
                          @Value("${auth.rate-limit.login-per-minute}") int loginsPerMinute,
-                         @Value("${auth.rate-limit.register-per-minute}") int registrationsPerMinute) {
+                         @Value("${auth.rate-limit.register-per-minute}") int registrationsPerMinute,
+                         @Value("${proposals.rate-limit.user-per-minute}") int proposalsPerUser,
+                         @Value("${proposals.rate-limit.ip-per-minute}") int proposalsPerIp) {
         this.clock = clock;
         this.loginsPerMinute = loginsPerMinute;
         this.registrationsPerMinute = registrationsPerMinute;
+        this.proposalsPerUser = proposalsPerUser;
+        this.proposalsPerIp = proposalsPerIp;
     }
 
     public boolean allowLogin(String clientIp) {
-        return countRequest("login|" + clientIp) <= loginsPerMinute;
+        return countRequest("login|" + ClientNetwork.of(clientIp)) <= loginsPerMinute;
     }
 
     public boolean allowRegistration(String clientIp) {
-        return countRequest("register|" + clientIp) <= registrationsPerMinute;
+        return countRequest("register|" + ClientNetwork.of(clientIp)) <= registrationsPerMinute;
+    }
+
+    /** A user over their own limit does not use up the limit of everyone at the same address. */
+    public boolean allowProposal(long userId, String clientIp) {
+        return countRequest("proposal-user|" + userId) <= proposalsPerUser
+                && countRequest("proposal-ip|" + ClientNetwork.of(clientIp)) <= proposalsPerIp;
     }
 
     /** merge() is atomic per key, so simultaneous requests are all counted. */

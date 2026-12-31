@@ -16,11 +16,11 @@ Living contract between `liquid-democracy-server` and `liquid-democracy-client`.
 | --- | --- | --- |
 | `success` | boolean | Whether the request succeeded |
 | `errorCode` | integer or `null` | `null` on success, otherwise a code from section 3 |
-| `message` | string, optional | Hebrew explanation for the user. Present only where an endpoint documents it (currently a rejected password in `POST /auth/register`), otherwise the field is absent. Base logic on `errorCode`, never on this text |
+| `message` | string, optional | Hebrew explanation for the user. Present only where an endpoint documents it (currently a rejected password in `POST /auth/register`, and every HTTP 400 in `/proposals`), otherwise the field is absent. Base logic on `errorCode`, never on this text |
 
 Payload fields sit at the top level beside these two; there is no `data` wrapper.
 
-- **Errors:** `GlobalExceptionHandler` returns every failure as `BasicResponse`, never with SQL messages or stack traces. Failures use the HTTP statuses in section 3, so Axios rejects the promise: read `error.response.data.errorCode`. Exception: `GET /get-system-info` still reports codes `1` and `2` with HTTP 200.
+- **Errors:** `GlobalExceptionHandler` returns every failure as `BasicResponse`, never with SQL messages or stack traces. An address that Tomcat itself rejects, such as `/proposals/%zz`, gets the same JSON from `JsonErrorValve` (code `3`, with a general `message`). Failures use the HTTP statuses in section 3, so Axios rejects the promise: read `error.response.data.errorCode`. Exception: `GET /get-system-info` still reports codes `1` and `2` with HTTP 200.
 - **CORS:** only the origins in `CORS_ALLOWED_ORIGINS` (default `http://localhost:5173`, comma-separated), with credentials. Methods: `GET`, `POST`, `PUT`, `DELETE`. Request headers: `Content-Type`, `Accept`. `*` is rejected at startup.
 - **Security headers:** every response has `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a `Content-Security-Policy` that allows nothing. `Strict-Transport-Security` is added when `AUTH_COOKIE_SECURE=true`.
 
@@ -41,9 +41,11 @@ Payload fields sit at the top level beside these two; there is no `data` wrapper
 - The server derives the user from the token. Requests never carry the acting user's ID or a vote weight.
 - Cookie only. Bearer tokens are deferred to the mobile phase.
 
-### Time `[PLANNED]`
+### Time `[IMPLEMENTED]`
 
-Timestamps are ISO-8601 with an offset or `Z`. The server clock is authoritative: a proposal is open when `opensAt <= now < closesAt`. Client countdowns are for display only.
+- Responses use ISO-8601 in UTC, for example `2027-01-01T10:00:00Z` or, with milliseconds, `2027-01-01T10:00:00.123Z`.
+- Requests use ISO-8601 with an offset or `Z`. A time without one, a date alone, or a number is rejected. Precision below a millisecond is dropped.
+- The server clock is authoritative. Proposal responses include `serverTime`, the moment their statuses were computed for. Client countdowns are for display only.
 
 ## 2. Existing Endpoints `[IMPLEMENTED]`
 
@@ -85,7 +87,7 @@ Source: `com.college.utils.ErrorCodes`. Never reuse or renumber a published code
 | `4` | `ERROR_CODE_EMAIL_TAKEN` | 409 | Email is already registered |
 | `5` | `ERROR_CODE_INVALID_CREDENTIALS` | 401 | Login failed; does not reveal whether the email exists |
 | `6` | `ERROR_CODE_CAPTCHA_FAILED` | 403 | CAPTCHA token is missing, invalid, expired or already used, or could not be verified |
-| `7` | `ERROR_CODE_TOO_MANY_ATTEMPTS` | 429 | Temporary cooldown after repeated failed logins, or too many requests from one IP address; does not reveal whether the account exists |
+| `7` | `ERROR_CODE_TOO_MANY_ATTEMPTS` | 429 | Temporary cooldown after repeated failed logins, or too many requests from one IP address or user; does not reveal whether the account exists |
 | `8` | `ERROR_CODE_INVALID_TOKEN` | 401 | Session cookie is missing, unknown, expired or revoked |
 | `9` | `ERROR_CODE_NOT_FOUND` | 404 | Path or resource does not exist or is not visible to the user |
 | `10` | `ERROR_CODE_INTERNAL` | 500 | Unexpected server error |
@@ -167,6 +169,8 @@ Lowercase letters and digits are not required. A violation returns HTTP 400 befo
 
 `email` follows the rules above. `password` must not be blank, must be ASCII and have up to 128 characters, otherwise code `3`; this check runs before the cooldown and any DB access, so it is the same for every email. Login does not repeat the registration policy: a short or weak password is simply wrong (code `5`) and counts towards the cooldown. `captchaToken` is required when reCAPTCHA is active and must be for action `login`. Errors, in the order checked: `3`, `7`, `6`, `5`.
 
+**How addresses are counted:** all limits count an IPv4 address as one client and a whole IPv6 /64 network as one client.
+
 **Cooldown:** 5 consecutive failed logins within 5 minutes for the same email and IP block further attempts for 60 seconds, even with the correct password. A successful login resets the counter. The counter is in memory, so a server restart clears it.
 
 **Limit per IP:** 60 login requests per minute (`AUTH_LOGIN_PER_MINUTE`), then code `7`, whichever emails are used.
@@ -195,13 +199,131 @@ When reCAPTCHA is active, the server verifies the token with Google before any D
 
 **`captchaToken` is required whenever reCAPTCHA is active, and ignored in fallback or disabled mode**, where it may be omitted or `null`. A client without `VITE_RECAPTCHA_SITE_KEY` should skip loading reCAPTCHA and send the request without a token. The server does not announce its mode: if it is active and the client has no site key, requests fail with code `6`, so set both keys or neither.
 
-## 5. Proposals `[PLANNED — to be finalized per feature]`
+## 5. Proposals `[IMPLEMENTED]`
 
-- Create, list and view proposals. State (Scheduled / Open / Closed) is computed by the server.
-- No endpoint edits published open/close times or closes a proposal manually.
-- Search by text, topic, date and status.
+Source: `com.college.controllers.ProposalController`. Every endpoint requires the session cookie, otherwise HTTP 401 with code `8`. The session is checked before the ID, the filters and the field rules.
 
-Endpoints: _TBD_
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/proposals` | All community proposals, with optional filters, and counts |
+| GET | `/proposals/{id}` | One proposal |
+| POST | `/proposals` | Publish a proposal |
+
+**A published proposal never changes.** Nobody, including its creator, can edit it, change its times, close it early or delete it. `PUT`, `PATCH` and `DELETE` return HTTP 405 with code `3`.
+
+Only community proposals are visible here. A proposal of the simulation or of the 4-member scenario returns 404, like an unknown ID.
+
+**Every HTTP 400 has the same form:** code `3` and a Hebrew `message` that can be shown to the user. Other errors have only the code. If several fields are invalid, the first problem found is returned.
+
+```json
+{ "success": false, "errorCode": 3, "message": "הכותרת חייבת להכיל 5 עד 120 תווים." }
+```
+
+| Problem | `message` |
+| --- | --- |
+| Title length | הכותרת חייבת להכיל 5 עד 120 תווים. |
+| Title characters | הכותרת מכילה תווים שאינם מותרים, או יותר משורה אחת. |
+| Description length | התיאור חייב להכיל 10 עד 2,000 תווים. |
+| Description characters | התיאור מכיל תווים שאינם מותרים. |
+| Topic (field or filter) | הנושא חסר או אינו מוכר. |
+| Status filter | הסטטוס חסר או אינו מוכר. |
+| `opensAt` missing or malformed | מועד הפתיחה חסר או אינו תקין. |
+| `opensAt` more than 60 seconds ago | מועד הפתיחה כבר עבר. |
+| `closesAt` missing or malformed | מועד הסגירה חסר או אינו תקין. |
+| Open for less than a minute | מועד הסגירה חייב להיות לפחות דקה אחרי מועד הפתיחה. |
+| Open for more than 365 days | הצעה יכולה להיות פתוחה עד 365 ימים. |
+| ID | מזהה ההצעה אינו תקין. |
+| Malformed JSON, body or address | הבקשה אינה תקינה. |
+
+The texts may be improved later, so do not compare them in code.
+
+### Proposal object
+
+```json
+{
+  "id": 12,
+  "title": "הארכת המנוחה בין טיסות",
+  "description": "הצעה להאריך את זמן המנוחה בין טיסות לילה.",
+  "topic": "SAFETY",
+  "status": "OPEN",
+  "createdByName": "דנה לוי",
+  "createdByDepartment": "תחזוקה",
+  "isMine": true,
+  "opensAt": "2027-01-01T10:00:00Z",
+  "closesAt": "2027-01-08T10:00:00Z",
+  "createdAt": "2027-01-01T10:00:00Z"
+}
+```
+
+`createdByDepartment` can be `null`. `isMine` tells whether the logged-in user published it. The creator's email and user ID are never returned.
+
+**Status**, computed from the server clock on every request and never stored:
+
+| Status | When |
+| --- | --- |
+| `SCHEDULED` | `now < opensAt` |
+| `OPEN` | `opensAt <= now < closesAt` |
+| `CLOSED` | `now >= closesAt` |
+
+**Topics** (server: `ProposalTopic`; case-sensitive):
+
+| Value | Hebrew name |
+| --- | --- |
+| `COMPENSATION` | תנאי עבודה ושכר |
+| `WELFARE` | רווחה ואירועי חברה |
+| `OPERATIONS` | תפעול וטיסות |
+| `SAFETY` | בטיחות ונהלים |
+| `TECHNOLOGY` | טכנולוגיה ומערכות |
+| `GENERAL` | כללי |
+
+### `GET /proposals`
+
+Optional query parameters: `status` (`OPEN`, `SCHEDULED`, `CLOSED`) and `topic`. To see everything, leave the parameter out: an empty, repeated, unknown or badly encoded value returns HTTP 400 with code `3`. Other parameters are ignored.
+
+```json
+{
+  "success": true,
+  "errorCode": null,
+  "proposals": [],
+  "counts": { "open": 3, "scheduled": 1, "closed": 7, "total": 11 },
+  "serverTime": "2027-01-01T10:00:00Z"
+}
+```
+
+- **Order:** open first (closing soonest first), then scheduled (opening soonest first), then closed (most recently closed first).
+- **`counts`** always cover all community proposals, whatever the filters are.
+- There are no pages yet: the full list is returned.
+
+### `GET /proposals/{id}`
+
+Returns `ProposalResponse`: `{ "success": true, "errorCode": null, "proposal": { ... }, "serverTime": "..." }`. An ID that is not a positive whole number returns 400 with code `3`; an unknown one returns 404 with code `9`.
+
+### `POST /proposals`
+
+```json
+{ "title": "הארכת המנוחה בין טיסות", "description": "הצעה להאריך את זמן המנוחה בין טיסות לילה.", "topic": "SAFETY", "openNow": false, "opensAt": "2027-01-02T08:00:00Z", "closesAt": "2027-01-09T08:00:00Z" }
+```
+
+Returns HTTP **201** with `ProposalResponse`.
+
+| Field | Rules |
+| --- | --- |
+| `title` | Required, 5–120 characters after cleaning, one line |
+| `description` | Required, 10–2,000 characters after cleaning. Line breaks are kept, as `\n` |
+| `topic` | Required, exactly one of the values above |
+| `openNow` | Optional boolean, default `false`. When `true`, the server sets `opensAt` to its current time and ignores the client's value |
+| `opensAt` | Required unless `openNow` is `true`. Not in the past, with a tolerance of 60 seconds for clock differences: a time up to 60 seconds ago is stored as the current time. At most `9998-01-01T00:00:00Z` |
+| `closesAt` | Required. From 1 minute to 365 days after `opensAt`, inclusive. When `opensAt` was replaced by the current time, the minute is counted from it |
+
+- **Text cleaning:** spaces at the ends and invisible or direction-changing characters are removed. Special spaces, and characters drawn as nothing, become regular spaces. Other control characters are rejected. Length is counted like JavaScript's `length`; combining marks do not count towards the minimum.
+- **The creator is always the logged-in user.** `id`, `createdBy`, `userId`, `scope`, `status`, `createdAt` and any other unknown field are ignored.
+- **Errors, in the order checked:** `8`, `3`, `7`. Malformed JSON returns `3` before the session is checked.
+
+**Limit:** 5 valid proposals per minute for one user (`PROPOSALS_PER_USER_PER_MINUTE`) and 30 for one IP address (`PROPOSALS_PER_IP_PER_MINUTE`), then HTTP 429 with code `7`. Requests with invalid input are not counted.
+
+### Search `[PLANNED]`
+
+Search by text and date.
 
 ## 6. Voting & My Vote Path `[PLANNED — to be finalized per feature]`
 
@@ -262,3 +384,5 @@ Endpoints: _TBD_
 | 2026-12-30 | Initial baseline: two existing endpoints documented; all other sections planned |
 | 2026-12-30 | Phase 1A: `/auth/*` endpoints, session cookie, credentialed CORS, `ErrorCodes` 3–10, `BasicResponse` for all errors with HTTP statuses. Paths use the `/auth` prefix instead of the earlier placeholder `/register`, `/login`, `/logout`, `/me` |
 | 2026-12-30 | `RECAPTCHA_MODE` (`auto` / `strict` / `disabled`): `captchaToken` is required only when reCAPTCHA is active. Saved Search and Uncounted Vote Alert removed from scope |
+| 2026-12-31 | Stage 2: `GET /proposals`, `GET /proposals/{id}`, `POST /proposals`; `serverTime`; the "Time" section is implemented. No new error codes |
+| 2026-12-31 | All rate limits and the login cooldown count an IPv6 /64 network as one client |

@@ -16,6 +16,12 @@ Applies to **every** agent working in this repo, Sagi's and Noa's alike. These f
 
 A feature branch is **not done** until these files match the code.
 
+### Mobile Readiness Rule (mandatory)
+
+At the end of EVERY feature stage (until React Native is implemented), review what changed and append any new React Native backend considerations to [docs/mobile-readiness.md](docs/mobile-readiness.md) — documentation only, do not build physical mobile infrastructure until explicitly instructed.
+
+Main open points today: reCAPTCHA v3 works only on web pages, the session token exists only in an `HttpOnly` cookie, and `GET /proposals` has no pages.
+
 ## 1. Communication & Workflow
 
 - Talk to the user in **English** (Windows/IDE terminals reverse RTL Hebrew). Code, identifiers, SQL and Git commits are also in **English**.
@@ -40,21 +46,27 @@ Requires JDK 17+ and a running PostgreSQL. Configure through `DB_URL`, `DB_USERN
 | --- | --- |
 | `Main` | Entry point; `@EnableScheduling`; `HikariDataSource` bean that calls `Definitions.validateTeam()` and sets the connection schema to `TEAM_NAME` |
 | `utils.Definitions` | `TEAM_NAME`, `TEAM_MEMBERS`, `validateTeam()` |
-| `utils.DbUtils` | `ApplicationRunner`: creates the schema, verifies it, then calls `createTables()` (currently `users` and `tokens`; later tables are added only in their own phase, see the DB blueprint in `PROJECT_CONTEXT.md`) |
+| `utils.DbUtils` | `ApplicationRunner`: creates the schema, verifies it, then calls `createTables()` (currently `users`, `tokens` and `proposals`; later tables are added only in their own phase, see the DB blueprint in `PROJECT_CONTEXT.md`) |
 | `utils.ErrorCodes` | All `ERROR_CODE_*` integers; must match `docs/api-contract.md` |
 | `config.WebConfig` | The only CORS configuration; the shared `Clock` bean |
 | `config.SecurityFilter` | Security headers on every response; rejects bodies over 16 KB or without `Content-Length` |
+| `config.JsonErrorValve` | Turns Tomcat's own HTML error page (malformed address) into our JSON |
 | `controllers.GeneralController` | `/get-system-info`, `/get-team-members` |
 | `controllers.AuthController` | `POST /auth/register`, `/auth/login`, `/auth/logout`; `GET /auth/me`; writes the `session_token` cookie |
+| `controllers.ProposalController` | `GET /proposals`, `GET /proposals/{id}`, `POST /proposals`. No `PUT`, `PATCH` or `DELETE`, on purpose. Every 400 has a Hebrew `message` |
 | `controllers.GlobalExceptionHandler` | Maps `ApiException` and all other errors to `BasicResponse` with an HTTP status |
 | `services.AuthService` | Register, login, logout and `resolveAuthenticatedUser`; hourly deletion of expired tokens |
+| `services.ProposalService` | Validates and publishes proposals; filters and counts. Truncates the clock to milliseconds |
+| `services.TextCleaner` | Cleans text that other members will see (names, proposals) |
 | `services.PasswordPolicy` | The only password rules: strict for registration, minimal for login; must match the client's `src/utils/authValidation.js` |
 | `services.CaptchaVerifier`, `GoogleRecaptchaVerifier`, `CaptchaMode` | reCAPTCHA v3 and its modes |
 | `services.LoginAttemptService` | In-memory login cooldown per email + IP. `tryStartAttempt` must run before the password check, so parallel guesses are counted |
-| `services.IpRateLimiter` | Loose in-memory limit per IP for login and register (`AUTH_LOGIN_PER_MINUTE`, `AUTH_REGISTER_PER_MINUTE`) |
-| `repositories.*` | `UserRepository`, `TokenRepository` |
+| `services.IpRateLimiter` | Loose in-memory limit per IP for login, register and new proposals, and a stricter one per user for new proposals (`AUTH_LOGIN_PER_MINUTE`, `AUTH_REGISTER_PER_MINUTE`, `PROPOSALS_PER_IP_PER_MINUTE`, `PROPOSALS_PER_USER_PER_MINUTE`) |
+| `services.ClientNetwork` | The address key of every limit: IPv4 as is, IPv6 by its /64 network. Use it for any new limit |
+| `repositories.*` | `UserRepository`, `TokenRepository`, `ProposalRepository` (scope `COMMUNITY` only) |
+| `models.ProposalStatus`, `models.ProposalTopic` | The only status rule in Java (its SQL twin is in `ProposalRepository`; change both) and the only list of topics |
 | `models.*`, `requests.*`, `exceptions.ApiException` | Internal records, request bodies, expected failures |
-| `responses.*` | `BasicResponse`, `SystemInfoResponse`, `TeamMembersResponse`, `UserResponse`, `UserDto` |
+| `responses.*` | `BasicResponse`, `SystemInfoResponse`, `TeamMembersResponse`, `UserResponse`, `UserDto`, `ProposalResponse`, `ProposalListResponse`, `ProposalDto` (never the creator's email) |
 
 The Maven `groupId` is `com.ashcollege`, but the Java base package is `com.college`. Use `com.college`.
 
@@ -111,6 +123,7 @@ The Maven `groupId` is `com.ashcollege`, but the Java base package is `com.colle
 - **Never trust a client flag** such as `passed=true`. When reCAPTCHA is active, the client sends a one-time `captchaToken`, and the server verifies it with the provider **before querying the DB for credentials**. A missing, invalid, expired or reused token is rejected; if the provider is unreachable, reject rather than skip the check.
 - `RECAPTCHA_MODE`: `auto` (default) is active when `RECAPTCHA_SECRET_KEY` is set. Without a key it logs a startup warning and skips Google, so a clean copy works for grading. `strict` always verifies and rejects without a key; use it for any public deployment. `disabled` is for tests. Never add another way to skip verification.
 - Keep verification behind an interface (e.g. `CaptchaVerifier`). Keys come only from environment variables or ignored local config, never from code or Git.
+- Behind a reverse proxy, limits work only with a trusted proxy configured; see "Public deployment checklist" in `PROJECT_CONTEXT.md`. Never read `X-Forwarded-For` in code.
 - Tests use `recaptcha.mode=disabled` from the test profile (`application-test.properties`, no real keys) or a mocked `CaptchaVerifier`. Never use `disabled` in a normal run.
 - Apply a short, automatically expiring cooldown after repeated failed logins, keyed by account and IP together, with only a looser limit per IP. Never permanently lock out a shared IP. The response must not reveal whether the account exists.
 

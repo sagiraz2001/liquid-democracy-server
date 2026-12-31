@@ -44,8 +44,6 @@ public class AuthService {
     private static final int BCRYPT_COST = 10; // 2^10 rounds; the minimum OWASP recommends
     private static final long MAX_SESSION_SECONDS = 7 * 24 * 60 * 60;
     private static final Logger LOGGER = LoggerFactory.getLogger(AuthService.class);
-    /** Format characters are invisible or change the text direction, so a name could look like another one. */
-    private static final Pattern INVISIBLE_CHARACTERS = Pattern.compile("\\p{Cf}");
 
     private final UserRepository userRepository;
     private final TokenRepository tokenRepository;
@@ -177,16 +175,11 @@ public class AuthService {
 
     /** Returns trimmed text, or null when empty. */
     private static String validText(String value, int maxLength) {
-        String text = value == null ? "" : INVISIBLE_CHARACTERS.matcher(value).replaceAll("").strip();
-        if (text.isEmpty()) {
-            return null;
-        }
-        // PostgreSQL cannot store \0, and no control character or half of a Unicode pair belongs in a name.
-        if (text.length() > maxLength || text.codePoints().anyMatch(character -> Character.isISOControl(character)
-                || Character.getType(character) == Character.SURROGATE)) {
+        String text = TextCleaner.singleLine(value, null);
+        if (text.length() > maxLength) {
             throw new ApiException(ErrorCodes.ERROR_CODE_VALIDATION_FAILED);
         }
-        return text;
+        return text.isEmpty() ? null : text;
     }
 
     /** BCrypt accepts at most 72 bytes; SHA-256 first lets every allowed password count in full. */

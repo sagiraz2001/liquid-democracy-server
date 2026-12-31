@@ -65,6 +65,15 @@ class LoginAttemptServiceTest {
     }
 
     @Test
+    void changingTheAddressInsideOneIpv6NetworkDoesNotAvoidTheCooldown() {
+        for (int i = 1; i <= 5; i++) {
+            assertThat(service.tryStartAttempt(EMAIL, "2001:db8:1:2::" + i)).isTrue();
+        }
+        assertThat(service.isBlocked(EMAIL, "2001:db8:1:2::6")).isTrue();
+        assertThat(service.isBlocked(EMAIL, "2001:db8:1:3::6")).isFalse();
+    }
+
+    @Test
     void cleanupDropsStaleEntriesButKeepsActiveCooldown() {
         service.tryStartAttempt("stale@airflow.co.il", IP);
         clock.advance(Duration.ofMinutes(6));
