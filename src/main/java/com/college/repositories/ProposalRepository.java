@@ -14,6 +14,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -79,6 +80,18 @@ public class ProposalRepository {
     public Optional<Proposal> findById(long id) {
         return jdbcTemplate.query(COLUMNS + FROM_COMMUNITY + "AND p.id = :id",
                 new MapSqlParameterSource("id", id), PROPOSAL_MAPPER).stream().findFirst();
+    }
+
+    /** Many members can hold this lock together. It only makes freezing the result wait until the votes are stored. */
+    public Optional<Proposal> lockForVoting(long id) {
+        return jdbcTemplate.query(COLUMNS + FROM_COMMUNITY + "AND p.id = :id FOR SHARE OF p",
+                new MapSqlParameterSource("id", id), PROPOSAL_MAPPER).stream().findFirst();
+    }
+
+    /** Waits for every lockForVoting. Always in the order of the IDs, so two requests cannot block each other. */
+    public void lockForFreezing(Collection<Long> ids) {
+        jdbcTemplate.queryForList("SELECT id FROM proposals WHERE id = ANY(:ids) ORDER BY id FOR UPDATE",
+                new MapSqlParameterSource("ids", ids.toArray(Long[]::new)), Long.class);
     }
 
     /**

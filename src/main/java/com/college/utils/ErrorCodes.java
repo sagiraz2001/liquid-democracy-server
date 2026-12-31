@@ -13,6 +13,10 @@ public final class ErrorCodes {
     public static final int ERROR_CODE_INVALID_TOKEN = 8;
     public static final int ERROR_CODE_NOT_FOUND = 9;
     public static final int ERROR_CODE_INTERNAL = 10;
+    public static final int ERROR_CODE_VOTING_NOT_STARTED = 11;
+    public static final int ERROR_CODE_VOTING_ENDED = 12;
+    public static final int ERROR_CODE_TOO_MANY_VOTES = 13;
+    public static final int ERROR_CODE_TOO_MANY_STREAMS = 14;
 
     private ErrorCodes() {
     }

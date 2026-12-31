@@ -71,6 +71,48 @@ public class DbUtils implements ApplicationRunner {
         jdbcTemplate.execute("""
                 CREATE INDEX IF NOT EXISTS idx_proposals_scope_times ON proposals(scope, opens_at, closes_at)""");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_proposals_created_by ON proposals(created_by)");
+        addUserScope();
+        // The primary key is the rule "one vote per member per proposal", also for simultaneous requests.
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS votes (
+                    proposal_id BIGINT NOT NULL REFERENCES proposals(id),
+                    user_id BIGINT NOT NULL REFERENCES users(id),
+                    choice VARCHAR(10) NOT NULL CHECK (choice IN ('FOR', 'AGAINST')),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (proposal_id, user_id)
+                )""");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_votes_proposal_choice ON votes(proposal_id, choice)");
+        // The final result of a closed proposal. A row is written once and never changed.
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS proposal_snapshots (
+                    proposal_id BIGINT PRIMARY KEY REFERENCES proposals(id),
+                    for_direct INT NOT NULL,
+                    for_total INT NOT NULL,
+                    against_direct INT NOT NULL,
+                    against_total INT NOT NULL,
+                    not_counted INT NOT NULL,
+                    eligible_voters INT NOT NULL,
+                    finalized_at TIMESTAMPTZ NOT NULL
+                )""");
+    }
+
+    /** Stage 1 created users without a scope. The default makes every existing member a community member. */
+    private void addUserScope() {
+        jdbcTemplate.execute("""
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS scope VARCHAR(20) NOT NULL DEFAULT 'COMMUNITY'""");
+        // PostgreSQL has no ADD CONSTRAINT IF NOT EXISTS.
+        jdbcTemplate.execute("""
+                DO $$ BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                                   WHERE conrelid = 'users'::regclass AND conname = 'users_scope_check') THEN
+                        ALTER TABLE users ADD CONSTRAINT users_scope_check
+                            CHECK (scope IN ('COMMUNITY', 'SIMULATION', 'DEMO_FOUR'));
+                    END IF;
+                END $$""");
+        // The older dataset column names the same groups, so a simulated user is never counted as a real one.
+        jdbcTemplate.execute("""
+                UPDATE users SET scope = CASE dataset WHEN 'SIMULATION' THEN 'SIMULATION' ELSE 'DEMO_FOUR' END
+                WHERE dataset <> 'REAL' AND scope = 'COMMUNITY'""");
     }
 
     public boolean isTeamSchemaActive() {

@@ -3,6 +3,7 @@ package com.college.security;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -14,6 +15,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -40,11 +42,29 @@ abstract class SecurityTestBase {
 
     final HttpClient http = HttpClient.newHttpClient();
 
+    private List<Long> snapshotsBefore;
+
+    @BeforeEach
+    void rememberSnapshots() {
+        snapshotsBefore = jdbc.queryForList("SELECT proposal_id FROM proposal_snapshots", Long.class);
+    }
+
+    /**
+     * Tests move the clock, so reading the list can freeze other proposals in this database before their real
+     * closing time. Every snapshot that a test created is therefore removed again.
+     */
     @AfterEach
-    void removeTestUsers() {
-        jdbc.update("DELETE FROM proposals WHERE created_by IN (SELECT id FROM users WHERE email LIKE ?)",
-                "%" + TEST_DOMAIN);
-        jdbc.update("DELETE FROM users WHERE email LIKE ?", "%" + TEST_DOMAIN);
+    void removeTestData() {
+        List<Object[]> created = jdbc.queryForList("SELECT proposal_id FROM proposal_snapshots", Long.class).stream()
+                .filter(id -> !snapshotsBefore.contains(id)).map(id -> new Object[]{id}).toList();
+        jdbc.batchUpdate("DELETE FROM proposal_snapshots WHERE proposal_id = ?", created);
+        String testUsers = "(SELECT id FROM users WHERE email LIKE ?)";
+        String emails = "%" + TEST_DOMAIN;
+        jdbc.update("DELETE FROM votes WHERE user_id IN " + testUsers, emails);
+        jdbc.update("DELETE FROM votes WHERE proposal_id IN (SELECT id FROM proposals WHERE created_by IN "
+                + testUsers + ")", emails);
+        jdbc.update("DELETE FROM proposals WHERE created_by IN " + testUsers, emails);
+        jdbc.update("DELETE FROM users WHERE email LIKE ?", emails);
     }
 
     static String newEmail() {

@@ -29,7 +29,7 @@ class ProposalApiTest extends ProposalTestBase {
         JsonNode proposal = response.get("proposal");
         assertThat(proposal.properties()).extracting(Map.Entry::getKey).containsExactlyInAnyOrder("id", "title",
                 "description", "topic", "status", "createdByName", "createdByDepartment", "isMine", "opensAt",
-                "closesAt", "createdAt");
+                "closesAt", "createdAt", "tally", "myVote");
         assertThat(proposal.get("title").asText()).isEqualTo(TITLE);
         assertThat(proposal.get("description").asText()).isEqualTo(DESCRIPTION);
         assertThat(proposal.get("topic").asText()).isEqualTo("SAFETY");

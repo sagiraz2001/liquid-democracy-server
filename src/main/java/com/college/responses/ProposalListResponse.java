@@ -14,7 +14,7 @@ public class ProposalListResponse extends BasicResponse {
     public ProposalListResponse(ProposalBoard board, long viewerId) {
         super(true, null);
         this.proposals = board.proposals().stream()
-                .map(proposal -> ProposalDto.from(proposal, board.serverTime(), viewerId)).toList();
+                .map(proposal -> ProposalDto.from(proposal, viewerId)).toList();
         this.counts = board.counts();
         this.serverTime = board.serverTime();
     }

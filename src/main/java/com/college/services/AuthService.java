@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Locale;
@@ -31,7 +32,6 @@ import java.util.regex.Pattern;
 @Service
 public class AuthService {
 
-    private static final String DATASET_REAL = "REAL";
     private static final String ACTION_REGISTER = "register";
     private static final String ACTION_LOGIN = "login";
     /** Same rule as the client: a dot is never first, last or doubled, and the domain ends with a TLD. */
@@ -51,6 +51,7 @@ public class AuthService {
     private final LoginAttemptService loginAttemptService;
     private final IpRateLimiter ipRateLimiter;
     private final TransactionTemplate transactionTemplate;
+    private final Clock clock;
     private final long sessionSeconds;
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder(BCRYPT_COST);
     private final SecureRandom secureRandom = new SecureRandom();
@@ -58,7 +59,7 @@ public class AuthService {
 
     public AuthService(UserRepository userRepository, TokenRepository tokenRepository,
                        CaptchaVerifier captchaVerifier, LoginAttemptService loginAttemptService,
-                       IpRateLimiter ipRateLimiter, TransactionTemplate transactionTemplate,
+                       IpRateLimiter ipRateLimiter, TransactionTemplate transactionTemplate, Clock clock,
                        @Value("${auth.cookie.max-age-seconds}") long sessionSeconds) {
         if (sessionSeconds < 1 || sessionSeconds > MAX_SESSION_SECONDS) {
             throw new IllegalArgumentException("AUTH_COOKIE_MAX_AGE_SECONDS must be between 1 second and 7 days");
@@ -69,6 +70,7 @@ public class AuthService {
         this.loginAttemptService = loginAttemptService;
         this.ipRateLimiter = ipRateLimiter;
         this.transactionTemplate = transactionTemplate;
+        this.clock = clock;
         this.sessionSeconds = sessionSeconds;
     }
 
@@ -93,7 +95,7 @@ public class AuthService {
             // Not @Transactional on the method: that would hold a DB connection during the
             // CAPTCHA call and BCrypt. Only the two inserts need to succeed or fail together.
             return transactionTemplate.execute(status -> openSession(
-                    userRepository.create(email, passwordHash, fullName, department, DATASET_REAL)));
+                    userRepository.create(email, passwordHash, fullName, department, clock.instant())));
         } catch (DuplicateKeyException e) {
             throw new ApiException(ErrorCodes.ERROR_CODE_EMAIL_TAKEN);
         }
@@ -139,6 +141,14 @@ public class AuthService {
         }
         return tokenRepository.findUserByValidToken(hashToken(rawCookieToken))
                 .orElseThrow(() -> new ApiException(ErrorCodes.ERROR_CODE_INVALID_TOKEN));
+    }
+
+    /**
+     * Lets a rate limit recognize a session without a database query, and without keeping its token in memory.
+     * Null when there is no session cookie.
+     */
+    public static String sessionKey(String rawCookieToken) {
+        return rawCookieToken == null || rawCookieToken.isBlank() ? null : hashToken(rawCookieToken);
     }
 
     /** The first run waits a minute, because scheduled jobs may start before the tables exist. */

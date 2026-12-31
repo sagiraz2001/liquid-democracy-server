@@ -15,6 +15,7 @@ Status: **Decide** = needs a team decision. **Change** = the server will need wo
 | 3 | A real phone needs a reachable address, and HTTPS before `AUTH_COOKIE_SECURE=true` | Change |
 | 4 | Many phones share one mobile-network IPv4 address and therefore one login limit | Decide |
 | 5 | `GET /proposals` returns everything, without pages (postponed on 2026-12-31) | Change |
+| 6 | Live results use `EventSource`, which React Native does not have | Decide |
 
 ## 2. Stage 1 — Auth and security
 
@@ -104,9 +105,32 @@ Status: **Decide** = needs a team decision. **Change** = the server will need wo
 - **Right-to-left:** direction marks are removed on the server, so the app must set the text direction itself.
 - **Rate limit:** 5 new proposals a minute per user, on all devices together. Disable the button while sending.
 
-## 4. History
+## 4. Stage 3 — Voting and live results
+
+### Live results (`GET /proposals/{id}/stream`)
+
+- **No built-in `EventSource`:** React Native does not include it, and its `fetch` does not normally give access to a response while it is still arriving. Options: a library such as `react-native-sse` (check that it is maintained and works with our cookie), Expo's streaming `fetch`, or polling. **Decide.**
+- **Cookie or Bearer:** a browser's `EventSource` can send only cookies, not an `Authorization` header. Mobile libraries usually allow headers. If Bearer is chosen, this endpoint must accept it in the header. Never put the token in the URL, where logs and proxies would keep it.
+- **Polling as a fallback:** `GET /proposals/{id}` returns the same `tally`, so an app can load it every 5–10 seconds while the page is visible. This needs no server change. **Ready.** Stop when `isFinal` is `true`. Many phones behind one address are not a problem, because reading is not limited.
+- **Background:** iOS and Android suspend an app in the background, and its connection dies without a message. Close the stream when `AppState` leaves `active`, and open a new one on return. The first event is always the complete current result, so nothing has to be caught up. **Ready.**
+- **Forgotten connections:** if the app does not close the stream, the server notices only when it next writes, at most 25 seconds later, or longer when the phone lost its network without closing the connection. Until then it counts towards the limit of 5 streams per user, on all devices together.
+- **Battery and mobile data:** a heartbeat every 25 seconds keeps the radio awake. Open a stream only on the proposal page, never for the list.
+- **Reconnecting:** wait longer after every failure, with a random part, so that thousands of phones do not return in the same second after a server restart. A stream also ends by itself every 30 minutes.
+- **Results after closing** should reach people who do not have the app open. That needs push notifications, which are not planned yet.
+
+### Voting (`PUT` and `DELETE /proposals/{id}/vote`)
+
+- **Lost connection:** both requests are safe to repeat. `PUT` sets the choice and does not add a vote, and `DELETE` succeeds also without a vote. The app can send the same request again without asking the user. **Ready.**
+- **An old request that arrives late:** if a repeated `FOR` arrives after a newer `AGAINST`, the last one to arrive wins. Send one request at a time, and cancel the waiting one before sending a new choice.
+- **Do not keep votes for later:** a vote stored offline may arrive after the closing time and gets `409` with code `12`. Show the vote as counted only after the server's answer.
+- `409` with code `11` or `12` means that the phone's clock or data is old: load the proposal again.
+- **Limits:** 30 vote requests a minute per user and 120 per address, then `429` with code `13`. Phones on one mobile network can share an IPv4 address, so check the second number before a large release.
+- `myVote.status` will get another value with delegation. An installed app must show an unknown one as a general text.
+
+## 5. History
 
 | Stage | Date | Reviewed |
 | --- | --- | --- |
 | 1 — Auth and security | 2026-12-31 | Retrospective review of `AuthController`, `AuthService`, `SecurityFilter`, `WebConfig`, `GoogleRecaptchaVerifier`, rate limits, error codes and DTOs |
 | 2 — Proposals | 2026-12-31 | `/proposals` endpoints, times, topics, payload size |
+| 3 — Voting and live results | 2026-12-31 | Vote endpoints, `tally` and `myVote`, the event stream, new limits and error codes |

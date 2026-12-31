@@ -80,11 +80,12 @@ Each phase ends with passing tests, an updated API contract and a restart check.
   - [x] **1A — Server:** implemented and verified by automated tests against PostgreSQL 18; merged in PR #2. A successful check against the real Google reCAPTCHA service is still untested, because it needs real keys
   - [ ] **1B — Client:** register and login screens, reCAPTCHA token, `withCredentials: true`
 - [ ] **Phase 2 — Core Proposals & Voting:** create, list, server-clock states, personal vote and cancellation
-  - [x] **2A — Proposals, server:** publish, list with filters and counts, view one; implemented and tested on `feat/proposals-dashboard`, waiting for manual testing
+  - [x] **2A — Proposals, server:** publish, list with filters and counts, view one; implemented and tested; merged in PR #6
   - [ ] **2B — Proposals, client:** dashboard, proposal page and publishing form
-  - [ ] **2C — Voting:** personal vote, change and cancellation
-- [ ] **Phase 3 — Delegation & Counting Engine:** general delegate, transitive chains, cycle rejection, freeze at close
-- [ ] **Phase 4 — Live Board & 1,000+ Simulation:** seeding, live updates, late-joiner sync, repeatable launches
+  - [x] **2C — Voting and live results, server (Stage 3):** personal vote, change and cancellation, frozen final results, live updates; implemented, tested and checked manually on `feat/direct-voting`
+  - [ ] **2D — Voting, client:** voting buttons, result bar and live updates
+- [ ] **Phase 3 — Delegation & Counting Engine:** general delegate, transitive chains, cycle rejection. Freezing at close already exists; before any delegation change, every closed proposal must be frozen first, in the same transaction, and at startup
+- [ ] **Phase 4 — Live Board & 1,000+ Simulation:** seeding, repeatable launches. Live updates and late-joiner sync already exist for real votes
 - [ ] **Phase 5 — 4-Member Test & Mandatory Tests:** isolated scenario and all five mandatory test groups
 - [ ] **Phase 6 — Web Extensions:** extensions 2–6 in section 3
 - [ ] **Phase 7 — Clean-Schema Verification:** first run on an empty schema, then restart without loss or duplication
@@ -112,9 +113,10 @@ The defaults are for `localhost`. Before the server is reachable from the intern
 4. **Trusted proxy, if there is one** (Nginx, a cloud load balancer, and so on). The server counts limits by the address that connects to it and ignores `X-Forwarded-For`, because any client can forge it. Behind a proxy, that address is the proxy's for everyone: all users would share 60 logins a minute, and one attacker could block them all.
    - Set `SERVER_FORWARD_HEADERS_STRATEGY=native`, and `SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES` to a regular expression that matches **only** the proxy's address. Its default trusts every private address.
    - The proxy must be the only way to reach the server, and it must set `X-Forwarded-For` itself.
+   - Live results are long responses: the proxy must not buffer them (Nginx follows the `X-Accel-Buffering: no` header) and must allow at least 60 seconds without data.
    - Check it: log in from two networks and confirm that each has its own limit, and that a forged `X-Forwarded-For` does not avoid the limit.
    - This has not been tested in this project, because there is no public deployment yet.
-5. **One server instance.** Rate limits are in memory, so several instances would each count separately.
+5. **One server instance.** Rate limits are in memory, so several instances would each count separately. Live updates also reach only viewers who are connected to the instance that stored the vote.
 
 ### DB master blueprint
 
@@ -124,22 +126,22 @@ Documentation only: a table is added to `DbUtils.createTables()` **in its own ph
 
 | Table | Columns and constraints |
 | --- | --- |
-| `users` | `id`, `email` UNIQUE, `password_hash`, `full_name`, `department`, `dataset` CHECK IN (`REAL`, `SIMULATION`, `TEST_4`) and indexed, `created_at`. No `role`: every member can publish proposals |
+| `users` | `id`, `email` UNIQUE, `password_hash`, `full_name`, `department`, `dataset` CHECK IN (`REAL`, `SIMULATION`, `TEST_4`) and indexed, `scope` CHECK IN (`COMMUNITY`, `SIMULATION`, `DEMO_FOUR`), `created_at`. No `role`: every member can publish proposals |
 | `tokens` | `id`, `token_hash` UNIQUE, `user_id` (cascade delete), `expires_at`, `revoked`, `created_at` |
 
-**Phase 2 — proposals (implemented) and votes (planned)**
+**Phase 2 — implemented**
 
 | Table | Columns and constraints |
 | --- | --- |
-| `proposals` | **Implemented.** `id`, `title`, `description`, `topic` NOT NULL, `created_by`, `opens_at`, `closes_at`, `scope` CHECK IN (`COMMUNITY`, `SIMULATION`, `DEMO_FOUR`), `created_at`; CHECK (`closes_at > opens_at`); indexes on (`scope`, `opens_at`, `closes_at`) and (`created_by`). No `status` column, and nothing updates or deletes a row |
-| `votes` | `id`, `proposal_id`, `user_id`, `choice` CHECK IN (`FOR`, `AGAINST`), `updated_at`; UNIQUE (`proposal_id`, `user_id`). Cancelling is a hard `DELETE`, so delegation resumes immediately |
+| `proposals` | `id`, `title`, `description`, `topic` NOT NULL, `created_by`, `opens_at`, `closes_at`, `scope` CHECK IN (`COMMUNITY`, `SIMULATION`, `DEMO_FOUR`), `created_at`; CHECK (`closes_at > opens_at`); indexes on (`scope`, `opens_at`, `closes_at`) and (`created_by`). No `status` column, and nothing updates or deletes a row |
+| `proposal_snapshots` | `proposal_id` PK/FK, `for_direct`, `for_total`, `against_direct`, `against_total`, `not_counted`, `eligible_voters`, `finalized_at`. One row per closed proposal, written once |
+| `votes` | `proposal_id`, `user_id`, `choice` CHECK IN (`FOR`, `AGAINST`), `updated_at`; PRIMARY KEY (`proposal_id`, `user_id`); index on (`proposal_id`, `choice`). Cancelling is a hard `DELETE`, so delegation resumes immediately |
 
-**Phase 3 — delegation and frozen results**
+**Phase 3 — delegation**
 
 | Table | Columns and constraints |
 | --- | --- |
 | `delegations` | General delegate only: `id`, `delegator_id` UNIQUE, `delegate_id`, `updated_at`; CHECK (`delegator_id <> delegate_id`). Cycles are checked in the service, under a lock |
-| `proposal_snapshots` | `proposal_id` PK/FK, `for_votes`, `against_votes`, `direct_votes`, `delegated_votes`, `uncounted_votes`, `total_eligible`, `winner`, `closed_at` |
 | `proposal_snapshot_votes` | `proposal_id`, `user_id`, `vote_source`, `effective_choice`, `direct_delegate_id`, `terminal_voter_id`, `chain_path` (JSON array), `chain_depth` |
 
 `proposal_snapshot_votes` freezes the full chain and representation at close, so My Vote Path, Influence Pyramid and Voting Power Concentration stay accurate afterwards. **Privacy:** for a delegated vote, `effective_choice` is the delegate's direction. Never return it for real proposals; see "My Vote Path privacy".
@@ -191,33 +193,42 @@ It never deletes closed proposals or duplicates the 4 users. Earlier results sta
 - [x] How does a repeated 4-member run start cleanly? **A dedicated action** restores the initial delegations and creates a new open proposal; see "Repeat runs" above.
 - [ ] What happens if a new 4-member run is requested while an earlier one is still open? Restoring delegations would change the open run's counts. Suggested: reject the request until it closes.
 - [x] What may real users see in My Vote Path? **Their own chain only**, with names and step statuses but no delegate's direction; see section 3.
-- [x] `proposals.status`: **not stored.** It is computed from the server clock on every read. A row in `proposal_snapshots` will mark a finalized proposal.
+- [x] `proposals.status`: **not stored.** It is computed from the server clock on every read. A row in `proposal_snapshots` marks a finalized proposal.
 - [x] `proposals.is_simulation`: **removed.** `scope` alone says which community a proposal belongs to.
 - [ ] `GET /proposals` returns the full list. **Decided on 2026-12-31: no pages for now**, because the course community is small. Add them before a public deployment: proposals cannot be deleted, so one user could make the list very long.
-- [ ] `users.dataset` (`REAL`, `SIMULATION`, `TEST_4`) and `proposals.scope` (`COMMUNITY`, `SIMULATION`, `DEMO_FOUR`) name the same three datasets differently. Before simulation or scenario users are seeded, `/proposals` must reject users whose dataset is not `REAL`. Today registration creates only `REAL` users, so no such user can log in.
+- [ ] `users` now names its dataset twice: the older `dataset` (`REAL`, `SIMULATION`, `TEST_4`) and `scope` (`COMMUNITY`, `SIMULATION`, `DEMO_FOUR`), which matches `proposals.scope` and is the one the code uses. Suggested: remove `dataset` before simulated users are seeded.
+- [ ] Members of another scope cannot vote on community proposals, but they could still read them and open their live results. Before simulation or scenario users are seeded, decide what they may see. Today registration creates only community members.
 
 ## 5. Grading Deliverables Log
 
 ### 5.1 End-to-End Vote Flow Diagram (Client → Server → DB)
 
-_Planned flow. Replace with real component, method and table names once implemented._
+Implemented on the server (Stage 3). The client side is planned.
 
 ```mermaid
 sequenceDiagram
     actor User
     participant Client as React Client
-    participant Server as Spring Boot Server
+    participant Controller as ProposalController
+    participant Votes as VoteService
+    participant Tally as TallyService
+    participant Streams as ProposalStreamService
     participant DB as PostgreSQL
     User->>Client: Choose for / against
-    Client->>Server: Vote request + session cookie
-    Server->>DB: Look up token
-    DB-->>Server: User, expiry, revoked
-    Server->>Server: Validate input, eligibility and server time
-    Server->>DB: Save vote (transaction, one per member)
-    Server->>DB: Read votes and delegations
-    Server->>Server: Resolve chains and count
-    Server-->>Client: BasicResponse + payload
-    Client-->>User: Updated status
+    Client->>Controller: PUT /proposals/{id}/vote + session cookie
+    Controller->>Votes: limitRequests (in memory, before any query)
+    Controller->>DB: AuthService: look up the token hash (tokens, users)
+    Controller->>Votes: vote(user, id, choice)
+    Votes->>DB: BEGIN, lock the proposal (FOR SHARE)
+    Votes->>Votes: Check that the proposal is open by the server clock
+    Votes->>DB: INSERT INTO votes ... ON CONFLICT DO UPDATE, COMMIT
+    Votes->>Streams: publish(proposalId)
+    Votes->>Tally: Read the new result
+    Tally->>DB: Count votes and eligible users (or read proposal_snapshots)
+    Votes-->>Client: VoteResponse: tally, myVote, serverTime
+    Client-->>User: Updated result
+    Streams->>Tally: Read the latest result
+    Streams-->>Client: Event "tally" to everyone who is watching
 ```
 
 ### 5.2 Architectural Decisions Log
@@ -240,7 +251,11 @@ sequenceDiagram
 | 2026-12-31 | An opening time up to 60 seconds in the past is stored as "now" | Reject it; store it as sent | A small clock difference does not fail the request, and no proposal opens before it was published | Implemented |
 | 2026-12-31 | Limit new proposals to 5 a minute per user and 30 per IP | Per IP only | One user cannot flood the board, or use up the quota of a shared office | Implemented |
 | 2026-12-31 | Count an IPv6 /64 network as one client in every limit | Each address separately | One customer controls a whole /64, so changing addresses avoided the limits and the login cooldown. Neighbors in the same network share a limit | Implemented |
-| — | Freeze results at close | Recalculate on every read | Later delegation changes cannot alter outcomes; requires careful close handling | Planned |
+| 2026-12-31 | Freeze the result of a closed proposal in `proposal_snapshots`, when it is first needed | Recalculate on every read; a job that closes proposals | Later members and delegations cannot alter an outcome. No job has to run on time, because the result depends only on votes and members from before `closesAt`, so it is the same whenever it is frozen | Implemented |
+| 2026-12-31 | A vote takes a shared lock on the proposal and then reads the clock; freezing takes an exclusive lock and then counts | Only the primary key and a check of the time | Without the lock, a vote accepted a moment before the close could be stored just after the count, and be missing from the final result | Implemented |
+| 2026-12-31 | Live results with Server-Sent Events | WebSocket; polling | Updates flow only to the viewer, so SSE is enough, works over plain HTTP with our cookie, and needs no new library. Every event holds the complete result, so a missed one does no harm | Implemented |
+| 2026-12-31 | After a vote, live updates read the result again, one read at a time per proposal, and send it from other threads | Send the voter's own result to all viewers | Two simultaneous votes could otherwise send their results in the wrong order and leave old numbers on the screen. A slow viewer cannot delay a voter | Implemented |
+| 2026-12-31 | Count vote requests by session and address before the database, and by user after the session is known | Only by user | A flood is refused without a query, and opening more sessions does not raise the limit | Implemented |
 | | | | | |
 
 ### 5.3 AI Agent Critique Log
@@ -253,6 +268,11 @@ Record real events only, including cases where the AI was wrong.
 | 2026-12-31 | Email validation | A server pattern looser than the client's | Test plan case BE-09 registered `test..1@a.com` | Use the client's rule on the server too |
 | 2026-12-31 | Proposal errors | A Hebrew message for "most" invalid input | Test plan case PBE-11 found 400 answers without a message, and Tomcat's English HTML page for a malformed address | Every 400 in `/proposals` has a message, and `JsonErrorValve` replaces the HTML page |
 | 2026-12-31 | Proposal filters | Read `topic` as an ordinary parameter | Test plan case PBE-11 sent `?topic=%zz`; Tomcat dropped it and the whole list was returned | Answer 400 when Tomcat reports a dropped parameter |
+| 2026-12-31 | Eligible voters | Count all community members when the result is frozen | Test plan case VBE-09, in a version where nobody reads the proposal between the close and the registration | Count only members who registered before `closesAt`; the registration time now comes from the server clock |
+| 2026-12-31 | Live results | Keep a stream until the next heartbeat finds that its viewer has left | A test that opens one page after another | A member who opened six pages in 25 seconds was refused. The server now looks for closed connections before it refuses |
+| 2026-12-31 | Live results | Remember the status that the newest viewer received | An automatic code review, then a test that failed | If someone joined just after the close, the earlier viewers never got the final result. They now get it together |
+| 2026-12-31 | Publishing | Store the proposal, then read its tally separately | An automatic code review, then a test that failed | An error in between told the user that publishing failed, although the proposal existed and could not be deleted. Both are now one transaction |
+| 2026-12-31 | Live results | Leave broken connections to the general error handler | The log of the stream tests | Every viewer who left was logged as an ERROR. A broken connection is no longer treated as one |
 | 2026-12-31 | Rate limits | Count every IPv6 address separately | An automatic security review of PR #5 | Count by /64 network, and document the trusted proxy setting |
 | | | | | |
 

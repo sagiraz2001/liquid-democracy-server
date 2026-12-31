@@ -16,7 +16,7 @@ Living contract between `liquid-democracy-server` and `liquid-democracy-client`.
 | --- | --- | --- |
 | `success` | boolean | Whether the request succeeded |
 | `errorCode` | integer or `null` | `null` on success, otherwise a code from section 3 |
-| `message` | string, optional | Hebrew explanation for the user. Present only where an endpoint documents it (currently a rejected password in `POST /auth/register`, and every HTTP 400 in `/proposals`), otherwise the field is absent. Base logic on `errorCode`, never on this text |
+| `message` | string, optional | Hebrew explanation for the user. Present only where an endpoint documents it (currently a rejected password in `POST /auth/register`, every HTTP 400 in `/proposals`, and the voting errors in section 6), otherwise the field is absent. Base logic on `errorCode`, never on this text |
 
 Payload fields sit at the top level beside these two; there is no `data` wrapper.
 
@@ -91,6 +91,10 @@ Source: `com.college.utils.ErrorCodes`. Never reuse or renumber a published code
 | `8` | `ERROR_CODE_INVALID_TOKEN` | 401 | Session cookie is missing, unknown, expired or revoked |
 | `9` | `ERROR_CODE_NOT_FOUND` | 404 | Path or resource does not exist or is not visible to the user |
 | `10` | `ERROR_CODE_INTERNAL` | 500 | Unexpected server error |
+| `11` | `ERROR_CODE_VOTING_NOT_STARTED` | 409 | The proposal is scheduled, so it cannot be voted on yet |
+| `12` | `ERROR_CODE_VOTING_ENDED` | 409 | The proposal is closed, so votes can no longer change |
+| `13` | `ERROR_CODE_TOO_MANY_VOTES` | 429 | Too many vote requests from one user or IP address in a minute |
+| `14` | `ERROR_CODE_TOO_MANY_STREAMS` | 429 | The user already has the maximum number of live result streams open |
 
 A request from a disallowed CORS origin is rejected by Spring with a plain-text 403 before it reaches a controller.
 
@@ -101,9 +105,6 @@ Numbers are assigned on implementation.
 | Name | Meaning |
 | --- | --- |
 | `ERROR_CODE_FORBIDDEN` | Authenticated, but not permitted |
-| `ERROR_CODE_NOT_ELIGIBLE` | Member belongs to a different dataset than the proposal |
-| `ERROR_CODE_PROPOSAL_NOT_OPEN` | Proposal is scheduled or closed |
-| `ERROR_CODE_PROPOSAL_IMMUTABLE` | Attempt to change published open/close times |
 | `ERROR_CODE_SELF_DELEGATION` | Member chose themselves as delegate |
 | `ERROR_CODE_DELEGATION_CYCLE` | Delegation would create a cycle; the previous delegate is preserved |
 
@@ -209,11 +210,11 @@ Source: `com.college.controllers.ProposalController`. Every endpoint requires th
 | GET | `/proposals/{id}` | One proposal |
 | POST | `/proposals` | Publish a proposal |
 
-**A published proposal never changes.** Nobody, including its creator, can edit it, change its times, close it early or delete it. `PUT`, `PATCH` and `DELETE` return HTTP 405 with code `3`.
+**A published proposal never changes.** Nobody, including its creator, can edit it, change its times, close it early or delete it. `PUT`, `PATCH` and `DELETE` on `/proposals` and `/proposals/{id}` return HTTP 405 with code `3`. Voting has its own paths, in section 6.
 
 Only community proposals are visible here. A proposal of the simulation or of the 4-member scenario returns 404, like an unknown ID.
 
-**Every HTTP 400 has the same form:** code `3` and a Hebrew `message` that can be shown to the user. Other errors have only the code. If several fields are invalid, the first problem found is returned.
+**Every HTTP 400 has the same form:** code `3` and a Hebrew `message` that can be shown to the user. Other errors of these three endpoints have only the code. If several fields are invalid, the first problem found is returned.
 
 ```json
 { "success": false, "errorCode": 3, "message": "הכותרת חייבת להכיל 5 עד 120 תווים." }
@@ -251,11 +252,13 @@ The texts may be improved later, so do not compare them in code.
   "isMine": true,
   "opensAt": "2027-01-01T10:00:00Z",
   "closesAt": "2027-01-08T10:00:00Z",
-  "createdAt": "2027-01-01T10:00:00Z"
+  "createdAt": "2027-01-01T10:00:00Z",
+  "tally": { "forDirect": 5, "forTotal": 5, "againstDirect": 2, "againstTotal": 2, "notCounted": 13, "eligibleVoters": 20, "isFinal": false },
+  "myVote": { "status": "VOTED_DIRECT", "choice": "FOR" }
 }
 ```
 
-`createdByDepartment` can be `null`. `isMine` tells whether the logged-in user published it. The creator's email and user ID are never returned.
+`createdByDepartment` can be `null`. `isMine` tells whether the logged-in user published it. The creator's email and user ID are never returned. `tally` and `myVote` are described in section 6.
 
 **Status**, computed from the server clock on every request and never stored:
 
@@ -325,11 +328,116 @@ Returns HTTP **201** with `ProposalResponse`.
 
 Search by text and date.
 
-## 6. Voting & My Vote Path `[PLANNED — to be finalized per feature]`
+## 6. Voting & Live Results `[IMPLEMENTED]`
 
-- Cast, change or cancel the logged-in user's personal vote while the proposal is open. Cancelling reverts to the active delegate.
-- One vote per member per proposal, including under simultaneous requests.
-- My Vote Path returns the user's ordered delegation chain, where it stopped and why (personal vote, or nobody voted).
+Source: `com.college.controllers.ProposalController`. Every endpoint requires the session cookie, otherwise HTTP 401 with code `8`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| PUT | `/proposals/{id}/vote` | Vote, or change the vote |
+| DELETE | `/proposals/{id}/vote` | Cancel the vote |
+| GET | `/proposals/{id}/stream` | Live results (Server-Sent Events) |
+
+- Voting, changing and cancelling are possible only while the status is `OPEN`: from `opensAt`, inclusive, until `closesAt`, exclusive, by the server clock.
+- One member has at most one vote per proposal, also when several requests arrive together. The last one stored wins.
+- **The voter is always the logged-in user.** `userId`, `scope`, `isFinal`, `status` and any other field are ignored.
+- **Privacy:** responses hold only totals and the caller's own vote, never who else voted or how.
+
+### Tally object
+
+Returned as `tally` in every proposal, vote response and live update.
+
+| Field | Meaning |
+| --- | --- |
+| `forDirect`, `againstDirect` | Members who voted personally |
+| `forTotal`, `againstTotal` | Direct votes plus votes that arrive through delegates. Equal to the direct numbers until delegation exists |
+| `notCounted` | Eligible members whose vote does not count for either side |
+| `eligibleVoters` | Community members who registered before `closesAt` |
+| `isFinal` | `true` once the proposal is closed. The numbers then never change, also when members register later |
+
+In every status, `forTotal + againstTotal + notCounted = eligibleVoters`, and no number is negative.
+
+### `myVote` object
+
+The caller's own vote: `status` is `VOTED_DIRECT` with `choice` `FOR` or `AGAINST`, or `NOT_COUNTED` with `choice` `null`. Delegation will add another `status`, so treat an unknown one as a general case.
+
+### `PUT /proposals/{id}/vote`
+
+```json
+{ "choice": "FOR" }
+```
+
+`choice` is `FOR` or `AGAINST`, exactly. Repeating the same request changes nothing. Returns HTTP 200:
+
+```json
+{
+  "success": true,
+  "errorCode": null,
+  "proposalId": 12,
+  "status": "OPEN",
+  "tally": { "forDirect": 5, "forTotal": 5, "againstDirect": 2, "againstTotal": 2, "notCounted": 13, "eligibleVoters": 20, "isFinal": false },
+  "myVote": { "status": "VOTED_DIRECT", "choice": "FOR" },
+  "serverTime": "2027-01-01T10:00:00Z"
+}
+```
+
+### `DELETE /proposals/{id}/vote`
+
+No body. Returns the same response as `PUT`, with `myVote` `NOT_COUNTED`. Succeeds also when there was no vote.
+
+### Errors
+
+Every error in this table has a Hebrew `message` that can be shown to the user. `401` and `404` have only the code.
+
+| Problem | HTTP | Code | `message` |
+| --- | --- | --- | --- |
+| `choice` missing or invalid | 400 | `3` | יש לבחור בעד או נגד. |
+| ID | 400 | `3` | מזהה ההצעה אינו תקין. |
+| Malformed JSON, body or address | 400 | `3` | הבקשה אינה תקינה. |
+| Voting before `opensAt` | 409 | `11` | ההצבעה טרם נפתחה. |
+| Voting from `closesAt` | 409 | `12` | מועד ההצבעה הסתיים ולא ניתן לשנות את הקול. |
+| Too many vote requests | 429 | `13` | יותר מדי שינויי הצבעה. נסו שוב בעוד דקה. |
+| Too many open streams | 429 | `14` | יותר מדי חלונות פתוחים. סגרו חלון ונסו שוב. |
+
+- **Order for voting:** `13`, `8`, `3`, `9`, `11` or `12`. Malformed JSON returns `3` before everything else.
+- An unknown proposal, one of another community, and a member of another community all get 404 with code `9`.
+- **Limit:** 30 vote requests per minute for one user (`VOTES_PER_USER_PER_MINUTE`), `PUT` and `DELETE` together, and 120 for one IP address (`VOTES_PER_IP_PER_MINUTE`). Every request counts, also an invalid one. A session or an address over its limit is refused without using the database. Requests with an invalid session also count for the address, so somebody at the same address can use up its limit, as with logins.
+
+### `GET /proposals/{id}/stream`
+
+Server-Sent Events (`text/event-stream`). In the browser:
+
+```js
+const source = new EventSource(`${baseUrl}/proposals/${id}/stream`, { withCredentials: true });
+source.addEventListener("tally", (event) => {
+  const data = JSON.parse(event.data);
+  if (data.tally.isFinal) source.close(); // Otherwise the browser reconnects every few seconds, forever
+});
+```
+
+Every event is named `tally`, and its data is the complete current result:
+
+```json
+{
+  "proposalId": 12,
+  "status": "OPEN",
+  "tally": { "forDirect": 5, "forTotal": 5, "againstDirect": 2, "againstTotal": 2, "notCounted": 13, "eligibleVoters": 20, "isFinal": false },
+  "serverTime": "2027-01-01T10:00:00Z"
+}
+```
+
+- **First event:** the current result, immediately after connecting, so a late viewer is up to date. After that, one event for each change. Quick changes may be combined into one event with the latest result, so always replace the old numbers.
+- **Opening and closing** are announced without a request, within about 2 seconds. At closing time, the last event has `status` `CLOSED` and `isFinal` `true`, and the server ends the stream. A proposal that is already closed sends only that event.
+- **The client must call `source.close()` when `isFinal` is `true`**, and when the user leaves the page.
+- Events have no `myVote`, because everybody gets the same one. Take it from the vote response.
+- A new registration changes `eligibleVoters`, but does not send an event by itself.
+- **Errors** (`8`, `3`, `14`, `9`, in this order) are ordinary JSON responses. `EventSource` cannot read them and does not retry, so load the proposal with `GET /proposals/{id}` to find out the reason.
+- **At most 5 open streams per user** (`STREAMS_PER_USER`), so open one only on the proposal page and not for every card of the list. Browsers also allow only 6 connections to one server over HTTP/1.1.
+- The server sends a comment every 25 seconds to keep the connection alive, and ends each stream after 30 minutes (`STREAM_MAX_SECONDS`). The browser then reconnects by itself, and its session is checked again. Until then, a stream that is already open continues after a logout, so close it when the user logs out.
+
+### My Vote Path `[PLANNED — to be finalized per feature]`
+
+- Returns the user's ordered delegation chain, where it stopped and why (personal vote, or nobody voted). Cancelling a personal vote will revert to the active delegate.
 - In real community proposals, the path is available only to the authenticated user, for their own chain. No request parameter selects another user.
 - Each step carries a member name and status: delegated, voted or not voted yet.
 - **Privacy:** For/Against appears only for the user's own personal vote. A delegate's direction is omitted from the response entirely, not merely hidden by the client, including when that delegate decides how the user's vote counts.
@@ -345,20 +453,9 @@ Endpoints: _TBD_
 
 Endpoints: _TBD_
 
-## 8. Live Results & Simulation `[PLANNED — to be finalized per feature]`
+## 8. Simulation `[PLANNED — to be finalized per feature]`
 
-**Results:** for, against and uncounted totals, computed by the server. After close, the frozen result is returned.
-
-**Live updates and late-joiner sync — proposed design, pending team approval:**
-1. The client opens a Server-Sent Events (SSE) stream for a proposal, authenticated by the session cookie.
-2. The first event is a **full snapshot** of the current state, so someone joining late sees the correct totals immediately.
-3. Each change sends the complete new totals with an increasing version. The client ignores versions older than the one it holds, so a missed event corrects itself on the next one.
-4. On disconnect, the client reconnects and receives a new snapshot.
-5. At close, a final event carries the frozen result.
-
-Alternative: periodic polling, which is simpler but slower to update and creates more requests.
-
-**Simulation:** launch a new simulated vote repeatedly, using the same engine as real votes. Data stays separate from the real community and the 4-member scenario. Only simulation responses may pair voter names with choices, and only for simulated users.
+Launch a new simulated vote repeatedly, using the same engine and the same live results (section 6) as real votes. Data stays separate from the real community and the 4-member scenario. Only simulation responses may pair voter names with choices, and only for simulated users.
 
 Endpoints: _TBD_
 
@@ -386,3 +483,4 @@ Endpoints: _TBD_
 | 2026-12-30 | `RECAPTCHA_MODE` (`auto` / `strict` / `disabled`): `captchaToken` is required only when reCAPTCHA is active. Saved Search and Uncounted Vote Alert removed from scope |
 | 2026-12-31 | Stage 2: `GET /proposals`, `GET /proposals/{id}`, `POST /proposals`; `serverTime`; the "Time" section is implemented. No new error codes |
 | 2026-12-31 | All rate limits and the login cooldown count an IPv6 /64 network as one client |
+| 2026-12-31 | Stage 3: `PUT` and `DELETE /proposals/{id}/vote`, `GET /proposals/{id}/stream`; `tally` and `myVote` in every proposal; error codes 11–14. The planned `ERROR_CODE_PROPOSAL_NOT_OPEN` became 11 and 12, `ERROR_CODE_NOT_ELIGIBLE` is code 9, and `ERROR_CODE_PROPOSAL_IMMUTABLE` is not needed, because no such endpoint exists |

@@ -138,8 +138,8 @@ class AuthServiceTest {
     }
 
     private AuthService authService(long sessionSeconds) {
-        return new AuthService(users, tokens, captcha, attempts, new IpRateLimiter(Clock.systemUTC(), 1000, 1000, 1000, 1000),
-                new TransactionTemplate(mock(PlatformTransactionManager.class)), sessionSeconds);
+        return new AuthService(users, tokens, captcha, attempts, new IpRateLimiter(Clock.systemUTC(), 1000, 1000, 1000, 1000, 1000, 1000),
+                new TransactionTemplate(mock(PlatformTransactionManager.class)), Clock.systemUTC(), sessionSeconds);
     }
 
     private void assertInvalid(RegisterRequest request) {

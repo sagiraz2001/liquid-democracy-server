@@ -1,17 +1,25 @@
 package com.college.services;
 
 import com.college.exceptions.ApiException;
+import com.college.models.MyVote;
+import com.college.models.Proposal;
 import com.college.models.ProposalBoard;
+import com.college.models.ProposalCounts;
+import com.college.models.ProposalResult;
 import com.college.models.ProposalStatus;
 import com.college.models.ProposalTopic;
 import com.college.models.ProposalView;
+import com.college.models.Tally;
 import com.college.models.User;
+import com.college.models.VoteChoice;
 import com.college.repositories.ProposalRepository;
+import com.college.repositories.VoteRepository;
 import com.college.requests.CreateProposalRequest;
 import com.college.utils.ErrorCodes;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Isolation;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.DateTimeException;
@@ -19,6 +27,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /** Publishing and reading proposals. Nothing here changes a published proposal: that is a course requirement. */
@@ -42,31 +53,69 @@ public class ProposalService {
     private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}");
 
     private final ProposalRepository proposalRepository;
+    private final VoteRepository voteRepository;
+    private final TallyService tallyService;
     private final IpRateLimiter rateLimiter;
+    private final TransactionTemplate transactionTemplate;
+    private final TransactionTemplate oneSnapshot;
     private final Clock clock;
 
-    public ProposalService(ProposalRepository proposalRepository, IpRateLimiter rateLimiter, Clock clock) {
+    public ProposalService(ProposalRepository proposalRepository, VoteRepository voteRepository,
+                           TallyService tallyService, IpRateLimiter rateLimiter,
+                           PlatformTransactionManager transactionManager, Clock clock) {
         this.proposalRepository = proposalRepository;
+        this.voteRepository = voteRepository;
+        this.tallyService = tallyService;
         this.rateLimiter = rateLimiter;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.oneSnapshot = new TransactionTemplate(transactionManager);
+        this.oneSnapshot.setReadOnly(true);
+        this.oneSnapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         this.clock = clock;
     }
 
-    /** One snapshot of the database, so that the counts always match the list. */
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public ProposalBoard list(String status, String topic) {
+    /**
+     * The proposals and their counts are read from one snapshot of the database, so they always match. Results
+     * are added after that transaction, because freezing a newly closed proposal has to write.
+     */
+    public ProposalBoard list(String status, String topic, User viewer) {
         ProposalStatus statusFilter = status == null ? null : parse(ProposalStatus.class, status, "הסטטוס חסר או אינו מוכר.");
         ProposalTopic topicFilter = topic == null ? null : parseTopic(topic);
         Instant now = now();
-        return new ProposalBoard(proposalRepository.findAll(statusFilter, topicFilter, now),
-                proposalRepository.count(now), now);
+        List<Proposal> proposals = new ArrayList<>();
+        ProposalCounts counts = oneSnapshot.execute(transaction -> {
+            proposals.addAll(proposalRepository.findAll(statusFilter, topicFilter, now));
+            return proposalRepository.count(now);
+        });
+        return new ProposalBoard(views(proposals, viewer, now), counts, now);
     }
 
-    public ProposalView get(String id) {
-        if (!ID_PATTERN.matcher(id).matches()) {
-            throw invalid("מזהה ההצעה אינו תקין.");
-        }
-        return proposalRepository.findById(Long.parseLong(id))
-                .map(proposal -> new ProposalView(proposal, now()))
+    public ProposalView get(String id, User viewer) {
+        return view(find(parseId(id)), viewer);
+    }
+
+    /** The current state of a proposal that was already read. Its own fields never change. */
+    ProposalView view(Proposal proposal, User viewer) {
+        return views(List.of(proposal), viewer, now()).get(0);
+    }
+
+    /** The part of a proposal that everybody may see live. */
+    ProposalResult result(long id) {
+        Proposal proposal = find(id);
+        Instant now = now();
+        return new ProposalResult(proposal, tallyService.tallies(List.of(proposal), now).get(id), now);
+    }
+
+    private List<ProposalView> views(List<Proposal> proposals, User viewer, Instant now) {
+        Map<Long, Tally> tallies = tallyService.tallies(proposals, now);
+        Map<Long, VoteChoice> ownChoices =
+                voteRepository.findChoices(viewer.id(), proposals.stream().map(Proposal::id).toList());
+        return proposals.stream().map(proposal -> new ProposalView(proposal, tallies.get(proposal.id()),
+                MyVote.of(ownChoices.get(proposal.id())), now)).toList();
+    }
+
+    private Proposal find(long id) {
+        return proposalRepository.findById(id)
                 .orElseThrow(() -> new ApiException(ErrorCodes.ERROR_CODE_NOT_FOUND));
     }
 
@@ -93,8 +142,9 @@ public class ProposalService {
         if (!rateLimiter.allowProposal(creator.id(), clientIp)) {
             throw new ApiException(ErrorCodes.ERROR_CODE_TOO_MANY_ATTEMPTS);
         }
-        return new ProposalView(proposalRepository.create(title, description, topic, creator.id(),
-                opensAt, closesAt, now), now);
+        // One transaction: if the answer cannot be read, nothing was published, and trying again is safe.
+        return transactionTemplate.execute(transaction -> views(List.of(proposalRepository.create(title, description,
+                topic, creator.id(), opensAt, closesAt, now)), creator, now).get(0));
     }
 
     /** A time slightly in the past is a clock difference: it means now, so nothing opens before it is published. */
@@ -134,11 +184,19 @@ public class ProposalService {
         }
     }
 
+    static long parseId(String id) {
+        if (!ID_PATTERN.matcher(id).matches()) {
+            throw invalid("מזהה ההצעה אינו תקין.");
+        }
+        return Long.parseLong(id);
+    }
+
     private static ProposalTopic parseTopic(String value) {
         return parse(ProposalTopic.class, value, "הנושא חסר או אינו מוכר.");
     }
 
-    private static <E extends Enum<E>> E parse(Class<E> type, String value, String error) {
+    /** Only the exact name of a constant is accepted. */
+    static <E extends Enum<E>> E parse(Class<E> type, String value, String error) {
         for (E constant : type.getEnumConstants()) {
             if (constant.name().equals(value)) {
                 return constant;
