@@ -64,7 +64,7 @@ public class AuthController {
      * The cookie is read as a Cookie and not as a String, because Spring URL-decodes a String and answers
      * a badly encoded one, such as %u0041, with an error 500.
      */
-    private static String rawToken(Cookie cookie) {
+    static String rawToken(Cookie cookie) {
         return cookie == null ? null : cookie.getValue();
     }
 

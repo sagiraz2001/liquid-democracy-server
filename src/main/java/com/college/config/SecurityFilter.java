@@ -20,7 +20,7 @@ import java.io.IOException;
 @Component
 public class SecurityFilter extends OncePerRequestFilter {
 
-    /** Our largest valid request is about 1 KB. Tomcat itself does not limit JSON bodies. */
+    /** Our largest valid request, a new proposal, is under 13 KB. Tomcat itself does not limit JSON bodies. */
     private static final int MAX_BODY_BYTES = 16 * 1024;
 
     private final ObjectMapper objectMapper;

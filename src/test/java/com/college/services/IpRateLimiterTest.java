@@ -15,7 +15,7 @@ class IpRateLimiterTest {
     private static final String IP = "10.0.0.1";
 
     private final Clock clock = mock(Clock.class);
-    private final IpRateLimiter limiter = new IpRateLimiter(clock, 2, 1);
+    private final IpRateLimiter limiter = new IpRateLimiter(clock, 2, 1, 2, 3);
 
     @Test
     void limitIsPerAddressAndPerActionAndEndsAfterAMinute() {
@@ -31,6 +31,26 @@ class IpRateLimiterTest {
         assertThat(limiter.allowLogin(IP)).isFalse();
         when(clock.instant()).thenReturn(START.plusSeconds(60));
         assertThat(limiter.allowLogin(IP)).isTrue();
+    }
+
+    @Test
+    void addressesOfOneIpv6NetworkShareALimit() {
+        when(clock.instant()).thenReturn(START);
+        assertThat(limiter.allowRegistration("2001:db8:1:2::1")).isTrue();
+        assertThat(limiter.allowRegistration("2001:db8:1:2:ffff:ffff:ffff:ffff")).isFalse();
+        assertThat(limiter.allowRegistration("2001:db8:1:3::1")).isTrue();
+    }
+
+    @Test
+    void proposalsAreLimitedPerUserAndPerAddress() {
+        when(clock.instant()).thenReturn(START);
+        assertThat(limiter.allowProposal(1, IP)).isTrue();
+        assertThat(limiter.allowProposal(1, IP)).isTrue();
+        assertThat(limiter.allowProposal(1, IP)).isFalse();
+        assertThat(limiter.allowProposal(1, "10.0.0.2")).isFalse(); // Changing the address does not help the user
+        assertThat(limiter.allowProposal(2, IP)).isTrue(); // User 1's refused requests did not use the shared quota
+        assertThat(limiter.allowProposal(3, IP)).isFalse(); // Many accounts at one address are limited too
+        assertThat(limiter.allowProposal(3, "10.0.0.2")).isTrue();
     }
 
     @Test

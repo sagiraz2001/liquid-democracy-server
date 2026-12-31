@@ -80,7 +80,7 @@ public class LoginAttemptService {
     }
 
     private static String key(String email, String clientIp) {
-        return email + "|" + clientIp;
+        return email + "|" + ClientNetwork.of(clientIp);
     }
 
     private record Attempts(List<Instant> failures, Instant blockedUntil) {

@@ -53,6 +53,24 @@ public class DbUtils implements ApplicationRunner {
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_users_dataset ON users(dataset)");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_tokens_user_id ON tokens(user_id)");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_tokens_expires_at ON tokens(expires_at)");
+        // No status column: it depends on the time, so it is computed on every read.
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS proposals (
+                    id BIGSERIAL PRIMARY KEY,
+                    title VARCHAR(120) NOT NULL,
+                    description TEXT NOT NULL,
+                    topic VARCHAR(40) NOT NULL,
+                    created_by BIGINT NOT NULL REFERENCES users(id),
+                    opens_at TIMESTAMPTZ NOT NULL,
+                    closes_at TIMESTAMPTZ NOT NULL,
+                    scope VARCHAR(20) NOT NULL DEFAULT 'COMMUNITY'
+                        CHECK (scope IN ('COMMUNITY', 'SIMULATION', 'DEMO_FOUR')),
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    CHECK (closes_at > opens_at)
+                )""");
+        jdbcTemplate.execute("""
+                CREATE INDEX IF NOT EXISTS idx_proposals_scope_times ON proposals(scope, opens_at, closes_at)""");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_proposals_created_by ON proposals(created_by)");
     }
 
     public boolean isTeamSchemaActive() {

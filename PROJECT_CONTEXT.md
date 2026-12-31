@@ -1,6 +1,6 @@
 # PROJECT_CONTEXT.md — Liquid Democracy
 
-Shared single source of truth for the **server and client**. Agent rules live in [CLAUDE.md](CLAUDE.md); endpoint details live in [docs/api-contract.md](docs/api-contract.md).
+Shared single source of truth for the **server and client**. Agent rules live in [CLAUDE.md](CLAUDE.md); endpoint details live in [docs/api-contract.md](docs/api-contract.md); React Native considerations live in [docs/mobile-readiness.md](docs/mobile-readiness.md).
 
 This file is kept only in the server repo. The client repo should link to it rather than hold a copy.
 
@@ -22,7 +22,7 @@ Source for the team values: `src/main/java/com/college/utils/Definitions.java`. 
 
 **Why it fits:** flight crews and shift workers naturally rely on delegation while away, and step in to vote personally on issues that matter to them.
 
-**Proposal topics:** משמרות ומנוחה · בטיחות וציוד · מטה ומשרדים · רווחה והטבות · הכשרות
+**Proposal topics** (`ProposalTopic`): תנאי עבודה ושכר · רווחה ואירועי חברה · תפעול וטיסות · בטיחות ונהלים · טכנולוגיה ומערכות · כללי
 
 ### Three separate datasets
 
@@ -80,12 +80,15 @@ Each phase ends with passing tests, an updated API contract and a restart check.
   - [x] **1A — Server:** implemented and verified by automated tests against PostgreSQL 18; merged in PR #2. A successful check against the real Google reCAPTCHA service is still untested, because it needs real keys
   - [ ] **1B — Client:** register and login screens, reCAPTCHA token, `withCredentials: true`
 - [ ] **Phase 2 — Core Proposals & Voting:** create, list, server-clock states, personal vote and cancellation
+  - [x] **2A — Proposals, server:** publish, list with filters and counts, view one; implemented and tested on `feat/proposals-dashboard`, waiting for manual testing
+  - [ ] **2B — Proposals, client:** dashboard, proposal page and publishing form
+  - [ ] **2C — Voting:** personal vote, change and cancellation
 - [ ] **Phase 3 — Delegation & Counting Engine:** general delegate, transitive chains, cycle rejection, freeze at close
 - [ ] **Phase 4 — Live Board & 1,000+ Simulation:** seeding, live updates, late-joiner sync, repeatable launches
 - [ ] **Phase 5 — 4-Member Test & Mandatory Tests:** isolated scenario and all five mandatory test groups
 - [ ] **Phase 6 — Web Extensions:** extensions 2–6 in section 3
 - [ ] **Phase 7 — Clean-Schema Verification:** first run on an empty schema, then restart without loss or duplication
-- [ ] **Phase 8 — Future Mobile Phase:** React Native and its auth method, only after it is taught
+- [ ] **Phase 8 — Future Mobile Phase:** React Native and its auth method, only after it is taught. What the server will need is collected in [docs/mobile-readiness.md](docs/mobile-readiness.md)
 
 ### Notes for the Auth phase
 
@@ -95,9 +98,23 @@ Each phase ends with passing tests, an updated API contract and a restart check.
 - **Password policy** (same on server and client): 8–128 printable ASCII characters without spaces, at least 1 uppercase `A-Z` and at least 1 special character; no Hebrew. Enforced by `PasswordPolicy` on the server and `src/utils/authValidation.js` on the client. Login does not repeat it. Details: [docs/api-contract.md](docs/api-contract.md), section 4.
 - **Protected endpoints:** identify the user only through `AuthService.resolveAuthenticatedUser(rawCookieToken)`.
 - **reCAPTCHA modes** (`RECAPTCHA_MODE`): `auto` (default) verifies fully when `RECAPTCHA_SECRET_KEY` is set, and otherwise logs a startup warning and skips Google, so a clean copy works for grading. `strict` always verifies and rejects everything without a key. `disabled` is for tests.
-- **Running tests:** `AuthFlowIntegrationTest`, `AuthE2ETest` and the attack tests in `com.college.security` (real HTTP) need PostgreSQL through `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`. They create only `@auth-test.invalid` users and delete them after each test.
+- **Running tests:** `AuthFlowIntegrationTest`, `AuthE2ETest` and the tests in `com.college.security` (real HTTP, including `Proposal*Test`) need PostgreSQL through `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`. They create only `@auth-test.invalid` users and delete them, with their proposals, after each test.
 
 Write the tests for each rule in the phase that introduces it; Phase 5 completes and verifies the full set.
+
+### Public deployment checklist
+
+The defaults are for `localhost`. Before the server is reachable from the internet:
+
+1. **HTTPS**, with `AUTH_COOKIE_SECURE=true`.
+2. **`RECAPTCHA_MODE=strict`** with real keys.
+3. **`CORS_ALLOWED_ORIGINS`** set to the real client address.
+4. **Trusted proxy, if there is one** (Nginx, a cloud load balancer, and so on). The server counts limits by the address that connects to it and ignores `X-Forwarded-For`, because any client can forge it. Behind a proxy, that address is the proxy's for everyone: all users would share 60 logins a minute, and one attacker could block them all.
+   - Set `SERVER_FORWARD_HEADERS_STRATEGY=native`, and `SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES` to a regular expression that matches **only** the proxy's address. Its default trusts every private address.
+   - The proxy must be the only way to reach the server, and it must set `X-Forwarded-For` itself.
+   - Check it: log in from two networks and confirm that each has its own limit, and that a forged `X-Forwarded-For` does not avoid the limit.
+   - This has not been tested in this project, because there is no public deployment yet.
+5. **One server instance.** Rate limits are in memory, so several instances would each count separately.
 
 ### DB master blueprint
 
@@ -110,11 +127,11 @@ Documentation only: a table is added to `DbUtils.createTables()` **in its own ph
 | `users` | `id`, `email` UNIQUE, `password_hash`, `full_name`, `department`, `dataset` CHECK IN (`REAL`, `SIMULATION`, `TEST_4`) and indexed, `created_at`. No `role`: every member can publish proposals |
 | `tokens` | `id`, `token_hash` UNIQUE, `user_id` (cascade delete), `expires_at`, `revoked`, `created_at` |
 
-**Phase 2 — proposals and votes**
+**Phase 2 — proposals (implemented) and votes (planned)**
 
 | Table | Columns and constraints |
 | --- | --- |
-| `proposals` | `id`, `title`, `description`, `topic` NOT NULL, `created_by`, `dataset`, `is_simulation`, `opens_at`, `closes_at`, `status`; CHECK (`closes_at > opens_at`). Times are immutable after publication. See the open questions on `status` and `is_simulation` |
+| `proposals` | **Implemented.** `id`, `title`, `description`, `topic` NOT NULL, `created_by`, `opens_at`, `closes_at`, `scope` CHECK IN (`COMMUNITY`, `SIMULATION`, `DEMO_FOUR`), `created_at`; CHECK (`closes_at > opens_at`); indexes on (`scope`, `opens_at`, `closes_at`) and (`created_by`). No `status` column, and nothing updates or deletes a row |
 | `votes` | `id`, `proposal_id`, `user_id`, `choice` CHECK IN (`FOR`, `AGAINST`), `updated_at`; UNIQUE (`proposal_id`, `user_id`). Cancelling is a hard `DELETE`, so delegation resumes immediately |
 
 **Phase 3 — delegation and frozen results**
@@ -174,8 +191,10 @@ It never deletes closed proposals or duplicates the 4 users. Earlier results sta
 - [x] How does a repeated 4-member run start cleanly? **A dedicated action** restores the initial delegations and creates a new open proposal; see "Repeat runs" above.
 - [ ] What happens if a new 4-member run is requested while an earlier one is still open? Restoring delegations would change the open run's counts. Suggested: reject the request until it closes.
 - [x] What may real users see in My Vote Path? **Their own chain only**, with names and step statuses but no delegate's direction; see section 3.
-- [ ] `proposals.status` in the blueprint: is it only a "finalized" marker? Open/Scheduled/Closed must be computed from the server clock, because a stored value is wrong between `closes_at` and the next job run. Decide in Phase 2.
-- [ ] `proposals.is_simulation` repeats what `dataset = 'SIMULATION'` already says and the two could disagree. Keep both only if they mean different things. Decide in Phase 2.
+- [x] `proposals.status`: **not stored.** It is computed from the server clock on every read. A row in `proposal_snapshots` will mark a finalized proposal.
+- [x] `proposals.is_simulation`: **removed.** `scope` alone says which community a proposal belongs to.
+- [ ] `GET /proposals` returns the full list. **Decided on 2026-12-31: no pages for now**, because the course community is small. Add them before a public deployment: proposals cannot be deleted, so one user could make the list very long.
+- [ ] `users.dataset` (`REAL`, `SIMULATION`, `TEST_4`) and `proposals.scope` (`COMMUNITY`, `SIMULATION`, `DEMO_FOUR`) name the same three datasets differently. Before simulation or scenario users are seeded, `/proposals` must reject users whose dataset is not `REAL`. Today registration creates only `REAL` users, so no such user can log in.
 
 ## 5. Grading Deliverables Log
 
@@ -216,6 +235,11 @@ sequenceDiagram
 | 2026-12-31 | Loose limit per IP: 60 logins and 30 registrations a minute | None; a strict limit | Stops password spraying and mass registration, while a shared office or classroom address still works. In memory, like the cooldown | Implemented |
 | 2026-12-31 | A new login revokes the session it replaces in the same browser | Leave it valid until it expires | A replaced cookie could otherwise be reused for up to 24 hours; other devices stay logged in | Implemented |
 | 2026-12-31 | Reject bodies over 16 KB before reading them | Tomcat's default | Tomcat limits only form bodies, so a huge JSON body could fill the memory | Implemented |
+| 2026-12-31 | Compute the proposal status from the server clock on every read | A `status` column updated by a scheduled job | A stored status is wrong until the job runs. The rule exists in Java (`ProposalStatus`) and in SQL (filter, order, counts), and a test compares them at every boundary | Implemented |
+| 2026-12-31 | Proposals have no update or delete, in the API or in the repository | Allow edits before opening | Course rule: a published proposal is final. A mistake can only be corrected by publishing another proposal | Implemented |
+| 2026-12-31 | An opening time up to 60 seconds in the past is stored as "now" | Reject it; store it as sent | A small clock difference does not fail the request, and no proposal opens before it was published | Implemented |
+| 2026-12-31 | Limit new proposals to 5 a minute per user and 30 per IP | Per IP only | One user cannot flood the board, or use up the quota of a shared office | Implemented |
+| 2026-12-31 | Count an IPv6 /64 network as one client in every limit | Each address separately | One customer controls a whole /64, so changing addresses avoided the limits and the login cooldown. Neighbors in the same network share a limit | Implemented |
 | — | Freeze results at close | Recalculate on every read | Later delegation changes cannot alter outcomes; requires careful close handling | Planned |
 | | | | | |
 
@@ -227,6 +251,9 @@ Record real events only, including cases where the AI was wrong.
 | --- | --- | --- | --- | --- |
 | 2026-12-31 | Auth endpoints | Read the session cookie as `@CookieValue String` | Test plan case BE-18 sent `%u0041` and got an error 500 | Read it as a `Cookie`, which is not URL-decoded, so junk is simply an invalid token (401) |
 | 2026-12-31 | Email validation | A server pattern looser than the client's | Test plan case BE-09 registered `test..1@a.com` | Use the client's rule on the server too |
+| 2026-12-31 | Proposal errors | A Hebrew message for "most" invalid input | Test plan case PBE-11 found 400 answers without a message, and Tomcat's English HTML page for a malformed address | Every 400 in `/proposals` has a message, and `JsonErrorValve` replaces the HTML page |
+| 2026-12-31 | Proposal filters | Read `topic` as an ordinary parameter | Test plan case PBE-11 sent `?topic=%zz`; Tomcat dropped it and the whole list was returned | Answer 400 when Tomcat reports a dropped parameter |
+| 2026-12-31 | Rate limits | Count every IPv6 address separately | An automatic security review of PR #5 | Count by /64 network, and document the trusted proxy setting |
 | | | | | |
 
 ## 6. Installed Tooling Summary

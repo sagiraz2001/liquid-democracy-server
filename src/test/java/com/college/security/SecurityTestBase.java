@@ -42,6 +42,8 @@ abstract class SecurityTestBase {
 
     @AfterEach
     void removeTestUsers() {
+        jdbc.update("DELETE FROM proposals WHERE created_by IN (SELECT id FROM users WHERE email LIKE ?)",
+                "%" + TEST_DOMAIN);
         jdbc.update("DELETE FROM users WHERE email LIKE ?", "%" + TEST_DOMAIN);
     }
 
