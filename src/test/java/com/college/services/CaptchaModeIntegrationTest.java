@@ -82,7 +82,7 @@ class CaptchaModeIntegrationTest {
 
     private void assertRegistration(int httpStatus, Integer errorCode, String... properties) {
         when(users.create(any(), any(), any(), any(), any()))
-                .thenReturn(new User(1, "dana@airflow.co.il", "Dana", null, "REAL"));
+                .thenReturn(new User(1, "dana@airflow.co.il", "Dana", null, "COMMUNITY"));
         runner.withPropertyValues(properties).run(context -> {
             assertThat(context).hasNotFailed();
             MockMvc mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) context.getSourceApplicationContext())

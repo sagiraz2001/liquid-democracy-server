@@ -3,17 +3,21 @@ package com.college.controllers;
 import com.college.exceptions.ApiException;
 import com.college.responses.BasicResponse;
 import com.college.utils.ErrorCodes;
+import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.transaction.TransactionException;
 import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import java.io.IOException;
 
 /**
  * Clients receive only an error code, and sometimes a message written for users.
@@ -31,8 +35,10 @@ public class GlobalExceptionHandler {
                     HttpStatus.UNAUTHORIZED;
             case ErrorCodes.ERROR_CODE_CAPTCHA_FAILED -> HttpStatus.FORBIDDEN;
             case ErrorCodes.ERROR_CODE_NOT_FOUND -> HttpStatus.NOT_FOUND;
-            case ErrorCodes.ERROR_CODE_EMAIL_TAKEN -> HttpStatus.CONFLICT;
-            case ErrorCodes.ERROR_CODE_TOO_MANY_ATTEMPTS -> HttpStatus.TOO_MANY_REQUESTS;
+            case ErrorCodes.ERROR_CODE_EMAIL_TAKEN, ErrorCodes.ERROR_CODE_VOTING_NOT_STARTED,
+                 ErrorCodes.ERROR_CODE_VOTING_ENDED -> HttpStatus.CONFLICT;
+            case ErrorCodes.ERROR_CODE_TOO_MANY_ATTEMPTS, ErrorCodes.ERROR_CODE_TOO_MANY_VOTES,
+                 ErrorCodes.ERROR_CODE_TOO_MANY_STREAMS -> HttpStatus.TOO_MANY_REQUESTS;
             default -> HttpStatus.BAD_REQUEST;
         };
         ResponseEntity<BasicResponse> response = error(status, e.getErrorCode());
@@ -51,6 +57,12 @@ public class GlobalExceptionHandler {
         return error(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCodes.ERROR_CODE_DATABASE);
     }
 
+    /** A viewer of live results who closes the page is not an error, and there is nobody left to answer. */
+    @ExceptionHandler(IOException.class)
+    public ResponseEntity<BasicResponse> handleBrokenConnection(IOException e, HttpServletResponse response) {
+        return response.isCommitted() ? null : handleOther(e);
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<BasicResponse> handleOther(Exception e) {
         // Spring's own request errors (unknown path, wrong method or content type) carry a 4xx status.
@@ -64,7 +76,8 @@ public class GlobalExceptionHandler {
         return error(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCodes.ERROR_CODE_INTERNAL);
     }
 
+    /** Always JSON, also for an EventSource, which accepts only text/event-stream. */
     private static ResponseEntity<BasicResponse> error(HttpStatusCode status, int errorCode) {
-        return ResponseEntity.status(status).body(new BasicResponse(false, errorCode));
+        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).body(new BasicResponse(false, errorCode));
     }
 }

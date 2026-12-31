@@ -10,7 +10,7 @@ public class ProposalResponse extends BasicResponse {
 
     public ProposalResponse(ProposalView view, long viewerId) {
         super(true, null);
-        this.proposal = ProposalDto.from(view.proposal(), view.serverTime(), viewerId);
+        this.proposal = ProposalDto.from(view, viewerId);
         this.serverTime = view.serverTime();
     }
 

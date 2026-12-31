@@ -23,7 +23,7 @@ class HttpsModeTest {
     void cookieIsSecureAndBrowsersAreToldToStayOnHttps() throws Exception {
         AuthService authService = mock(AuthService.class);
         when(authService.login(any(), any()))
-                .thenReturn(new AuthSession(new User(1, "dana@airflow.co.il", "Dana", null, "REAL"), "token", 60));
+                .thenReturn(new AuthSession(new User(1, "dana@airflow.co.il", "Dana", null, "COMMUNITY"), "token", 60));
         MockMvcBuilders.standaloneSetup(new AuthController(authService, true))
                 .addFilters(new SecurityFilter(new ObjectMapper(), true)).build()
                 .perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON).content("{}"))

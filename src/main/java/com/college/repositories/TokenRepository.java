@@ -25,7 +25,7 @@ public class TokenRepository {
 
     public Optional<User> findUserByValidToken(String tokenHash) {
         return jdbcTemplate.query("""
-                SELECT u.id, u.email, u.full_name, u.department, u.dataset
+                SELECT u.id, u.email, u.full_name, u.department, u.scope
                 FROM tokens t JOIN users u ON u.id = t.user_id
                 WHERE t.token_hash = ? AND t.revoked = FALSE AND t.expires_at > NOW()""",
                 UserRepository.USER_MAPPER, tokenHash).stream().findFirst();
