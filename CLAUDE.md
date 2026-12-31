@@ -43,13 +43,15 @@ Requires JDK 17+ and a running PostgreSQL. Configure through `DB_URL`, `DB_USERN
 | `utils.DbUtils` | `ApplicationRunner`: creates the schema, verifies it, then calls `createTables()` (currently `users` and `tokens`; later tables are added only in their own phase, see the DB blueprint in `PROJECT_CONTEXT.md`) |
 | `utils.ErrorCodes` | All `ERROR_CODE_*` integers; must match `docs/api-contract.md` |
 | `config.WebConfig` | The only CORS configuration; the shared `Clock` bean |
+| `config.SecurityFilter` | Security headers on every response; rejects bodies over 16 KB or without `Content-Length` |
 | `controllers.GeneralController` | `/get-system-info`, `/get-team-members` |
 | `controllers.AuthController` | `POST /auth/register`, `/auth/login`, `/auth/logout`; `GET /auth/me`; writes the `session_token` cookie |
 | `controllers.GlobalExceptionHandler` | Maps `ApiException` and all other errors to `BasicResponse` with an HTTP status |
-| `services.AuthService` | Register, login, logout and `resolveAuthenticatedUser` |
+| `services.AuthService` | Register, login, logout and `resolveAuthenticatedUser`; hourly deletion of expired tokens |
 | `services.PasswordPolicy` | The only password rules: strict for registration, minimal for login; must match the client's `src/utils/authValidation.js` |
 | `services.CaptchaVerifier`, `GoogleRecaptchaVerifier`, `CaptchaMode` | reCAPTCHA v3 and its modes |
-| `services.LoginAttemptService` | In-memory login cooldown per email + IP |
+| `services.LoginAttemptService` | In-memory login cooldown per email + IP. `tryStartAttempt` must run before the password check, so parallel guesses are counted |
+| `services.IpRateLimiter` | Loose in-memory limit per IP for login and register (`AUTH_LOGIN_PER_MINUTE`, `AUTH_REGISTER_PER_MINUTE`) |
 | `repositories.*` | `UserRepository`, `TokenRepository` |
 | `models.*`, `requests.*`, `exceptions.ApiException` | Internal records, request bodies, expected failures |
 | `responses.*` | `BasicResponse`, `SystemInfoResponse`, `TeamMembersResponse`, `UserResponse`, `UserDto` |
@@ -84,7 +86,7 @@ The Maven `groupId` is `com.ashcollege`, but the Java base package is `com.colle
 - **Cookie-based authentication only.** Mobile/Bearer auth is deferred: do NOT add Bearer tokens or React Native code.
 - Login is a POST with credentials in the body, never in the URL.
 - Auth endpoints live under `/auth/*`. Group the endpoints of a new feature under one resource prefix in the same way.
-- **Single source of truth for identity:** every protected endpoint reads the `session_token` cookie and calls `AuthService.resolveAuthenticatedUser(rawCookieToken)`. Never query `tokens` or parse the cookie value anywhere else.
+- **Single source of truth for identity:** every protected endpoint reads the `session_token` cookie as a `Cookie` parameter (Spring URL-decodes a `String` and fails with 500 on bad encoding) and calls `AuthService.resolveAuthenticatedUser(rawCookieToken)`. Never query `tokens` or parse the cookie value anywhere else.
 - Server-side `tokens` table (`token_hash`, `user_id`, `expires_at`, `revoked`); only the SHA-256 hash is stored, never the raw token. Reject missing, expired and revoked tokens. Logout has two layers: clear the browser cookie **and** revoke the token in the DB.
 - Generate tokens with `java.security.SecureRandom`: at least 32 random bytes, Base64URL or hex encoded. Never `java.util.Random` or predictable values.
 - Session cookie: `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age` matching `expires_at`, and `Secure` behind HTTPS. Clear it with the same attributes and `Max-Age=0`.

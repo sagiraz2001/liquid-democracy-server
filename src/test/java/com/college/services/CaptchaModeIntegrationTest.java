@@ -46,7 +46,7 @@ class CaptchaModeIntegrationTest {
                     HttpMessageConvertersAutoConfiguration.class, RestClientAutoConfiguration.class,
                     WebMvcAutoConfiguration.class))
             .withUserConfiguration(WebConfig.class, AuthController.class, GlobalExceptionHandler.class,
-                    AuthService.class, LoginAttemptService.class, GoogleRecaptchaVerifier.class)
+                    AuthService.class, LoginAttemptService.class, IpRateLimiter.class, GoogleRecaptchaVerifier.class)
             .withBean(UserRepository.class, () -> users)
             .withBean(TokenRepository.class, () -> mock(TokenRepository.class))
             .withBean(TransactionTemplate.class,

@@ -10,12 +10,14 @@ import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.clearInvocations;
@@ -36,12 +38,11 @@ class AuthServiceTest {
     private final TokenRepository tokens = mock(TokenRepository.class);
     private final CaptchaVerifier captcha = mock(CaptchaVerifier.class);
     private final LoginAttemptService attempts = new LoginAttemptService(Clock.systemUTC());
-    private final AuthService service = new AuthService(users, tokens, captcha, attempts,
-            new TransactionTemplate(mock(PlatformTransactionManager.class)), 3600);
+    private final AuthService service = authService(3600);
 
     @Test
     void failedCaptchaOnRegisterNeverReachesTheDatabase() {
-        assertError(() -> service.register(new RegisterRequest(EMAIL, PASSWORD, "Dana", null, "bad")),
+        assertError(() -> service.register(new RegisterRequest(EMAIL, PASSWORD, "Dana", null, "bad"), IP),
                 ErrorCodes.ERROR_CODE_CAPTCHA_FAILED);
         verify(captcha).verify("bad", "register");
         verifyNoInteractions(users, tokens);
@@ -58,7 +59,7 @@ class AuthServiceTest {
     @Test
     void cooldownRejectsBeforeCaptchaAndDatabase() {
         for (int i = 0; i < 5; i++) {
-            attempts.recordFailure(EMAIL, IP);
+            attempts.tryStartAttempt(EMAIL, IP);
         }
         assertError(() -> service.login(new LoginRequest("  DANA@airflow.co.il ", PASSWORD, "ok"), IP),
                 ErrorCodes.ERROR_CODE_TOO_MANY_ATTEMPTS);
@@ -130,10 +131,21 @@ class AuthServiceTest {
                 .doesNotContain(PASSWORD, "captcha-value");
     }
 
+    @ParameterizedTest
+    @ValueSource(longs = {-1, 0, 7 * 24 * 60 * 60 + 1, Long.MAX_VALUE})
+    void sessionsCannotBeEndless(long sessionSeconds) {
+        assertThatThrownBy(() -> authService(sessionSeconds)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private AuthService authService(long sessionSeconds) {
+        return new AuthService(users, tokens, captcha, attempts, new IpRateLimiter(Clock.systemUTC(), 1000, 1000),
+                new TransactionTemplate(mock(PlatformTransactionManager.class)), sessionSeconds);
+    }
+
     private void assertInvalid(RegisterRequest request) {
         when(captcha.verify(any(), any())).thenReturn(true);
         clearInvocations(captcha);
-        assertError(() -> service.register(request), ErrorCodes.ERROR_CODE_VALIDATION_FAILED);
+        assertError(() -> service.register(request, IP), ErrorCodes.ERROR_CODE_VALIDATION_FAILED);
         verifyNoInteractions(users, tokens);
         verify(captcha, never()).verify(any(), any());
     }

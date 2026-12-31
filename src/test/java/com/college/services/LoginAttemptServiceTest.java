@@ -35,6 +35,13 @@ class LoginAttemptServiceTest {
     }
 
     @Test
+    void fifthAttemptMayStartButTheSixthMayNot() {
+        fail(4);
+        assertThat(service.tryStartAttempt(EMAIL, IP)).isTrue();
+        assertThat(service.tryStartAttempt(EMAIL, IP)).isFalse();
+    }
+
+    @Test
     void failuresOlderThanFiveMinutesDoNotCount() {
         fail(4);
         clock.advance(Duration.ofMinutes(5).plusSeconds(1));
@@ -59,7 +66,7 @@ class LoginAttemptServiceTest {
 
     @Test
     void cleanupDropsStaleEntriesButKeepsActiveCooldown() {
-        service.recordFailure("stale@airflow.co.il", IP);
+        service.tryStartAttempt("stale@airflow.co.il", IP);
         clock.advance(Duration.ofMinutes(6));
         fail(5);
         service.removeStaleEntries();
@@ -69,7 +76,7 @@ class LoginAttemptServiceTest {
 
     private void fail(int times) {
         for (int i = 0; i < times; i++) {
-            service.recordFailure(EMAIL, IP);
+            service.tryStartAttempt(EMAIL, IP);
         }
     }
 

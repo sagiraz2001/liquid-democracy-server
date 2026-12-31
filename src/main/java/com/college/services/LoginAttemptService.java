@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * In-memory login cooldown, keyed by email and IP together so a shared IP is never locked out.
@@ -33,11 +34,17 @@ public class LoginAttemptService {
         return attempts != null && attempts.isBlockedAt(clock.instant());
     }
 
-    public void recordFailure(String email, String clientIp) {
+    /**
+     * Call before checking the password. Returns false during a cooldown. Otherwise the attempt counts as a
+     * failure until recordSuccess(), so simultaneous guesses cannot pass before the first one is counted.
+     */
+    public boolean tryStartAttempt(String email, String clientIp) {
         Instant now = clock.instant();
-        // compute() is atomic per key, so simultaneous failures are all counted.
+        AtomicBoolean allowed = new AtomicBoolean(true);
+        // compute() is atomic per key, so simultaneous attempts are all counted.
         attemptsByKey.compute(key(email, clientIp), (key, previous) -> {
             if (previous != null && previous.isBlockedAt(now)) {
+                allowed.set(false);
                 return previous;
             }
             List<Instant> failures = new ArrayList<>();
@@ -49,6 +56,7 @@ public class LoginAttemptService {
                     ? new Attempts(List.of(), now.plus(COOLDOWN))
                     : new Attempts(List.copyOf(failures), null);
         });
+        return allowed.get();
     }
 
     public void recordSuccess(String email, String clientIp) {
