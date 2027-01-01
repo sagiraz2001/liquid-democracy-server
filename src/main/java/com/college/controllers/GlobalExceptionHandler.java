@@ -1,7 +1,9 @@
 package com.college.controllers;
 
 import com.college.exceptions.ApiException;
+import com.college.exceptions.DelegationCycleException;
 import com.college.responses.BasicResponse;
+import com.college.responses.DelegationCycleResponse;
 import com.college.utils.ErrorCodes;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -15,6 +17,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.transaction.TransactionException;
 import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import java.io.IOException;
@@ -34,16 +37,23 @@ public class GlobalExceptionHandler {
             case ErrorCodes.ERROR_CODE_INVALID_CREDENTIALS, ErrorCodes.ERROR_CODE_INVALID_TOKEN ->
                     HttpStatus.UNAUTHORIZED;
             case ErrorCodes.ERROR_CODE_CAPTCHA_FAILED -> HttpStatus.FORBIDDEN;
-            case ErrorCodes.ERROR_CODE_NOT_FOUND -> HttpStatus.NOT_FOUND;
+            case ErrorCodes.ERROR_CODE_NOT_FOUND, ErrorCodes.ERROR_CODE_DELEGATE_NOT_FOUND -> HttpStatus.NOT_FOUND;
             case ErrorCodes.ERROR_CODE_EMAIL_TAKEN, ErrorCodes.ERROR_CODE_VOTING_NOT_STARTED,
                  ErrorCodes.ERROR_CODE_VOTING_ENDED -> HttpStatus.CONFLICT;
             case ErrorCodes.ERROR_CODE_TOO_MANY_ATTEMPTS, ErrorCodes.ERROR_CODE_TOO_MANY_VOTES,
-                 ErrorCodes.ERROR_CODE_TOO_MANY_STREAMS -> HttpStatus.TOO_MANY_REQUESTS;
+                 ErrorCodes.ERROR_CODE_TOO_MANY_STREAMS, ErrorCodes.ERROR_CODE_TOO_MANY_DELEGATIONS ->
+                    HttpStatus.TOO_MANY_REQUESTS;
             default -> HttpStatus.BAD_REQUEST;
         };
         ResponseEntity<BasicResponse> response = error(status, e.getErrorCode());
         response.getBody().setMessage(e.getClientMessage());
         return response;
+    }
+
+    @ExceptionHandler(DelegationCycleException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    public DelegationCycleResponse handleDelegationCycle(DelegationCycleException e) {
+        return new DelegationCycleResponse(e);
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)

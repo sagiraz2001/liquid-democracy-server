@@ -94,6 +94,29 @@ public class DbUtils implements ApplicationRunner {
                     eligible_voters INT NOT NULL,
                     finalized_at TIMESTAMPTZ NOT NULL
                 )""");
+        // The primary key is the rule "one delegate per member". Cycles are checked in DelegationService, under a lock.
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS delegations (
+                    delegator_id BIGINT PRIMARY KEY REFERENCES users(id),
+                    delegate_id BIGINT NOT NULL REFERENCES users(id),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    CHECK (delegator_id <> delegate_id)
+                )""");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_delegations_delegate_id ON delegations(delegate_id)");
+        // How each eligible member's vote counted in a closed proposal, and the path it took. Written once, together
+        // with the proposal's row in proposal_snapshots. Proposals that stage 3 closed have no rows here.
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS proposal_vote_resolutions (
+                    proposal_id BIGINT NOT NULL REFERENCES proposals(id),
+                    user_id BIGINT NOT NULL REFERENCES users(id),
+                    status VARCHAR(20) NOT NULL
+                        CHECK (status IN ('VOTED_DIRECT', 'VOTED_DELEGATED', 'NOT_COUNTED')),
+                    choice VARCHAR(10) CHECK (choice IS NULL OR choice IN ('FOR', 'AGAINST')),
+                    overrode_delegation BOOLEAN NOT NULL DEFAULT FALSE,
+                    path_json TEXT NOT NULL,
+                    finalized_at TIMESTAMPTZ NOT NULL,
+                    PRIMARY KEY (proposal_id, user_id)
+                )""");
     }
 
     /** Stage 1 created users without a scope. The default makes every existing member a community member. */

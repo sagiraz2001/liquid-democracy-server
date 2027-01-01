@@ -17,7 +17,7 @@ class ProposalPublishFailureTest extends VoteTestBase {
     /** Nobody can delete a proposal, so a member who tries again after an error must not get two of them. */
     @Test
     void anErrorMeansThatNothingWasPublished() throws Exception {
-        doThrow(new DataAccessResourceFailureException("connection lost")).when(tallies).count(any());
+        doThrow(new DataAccessResourceFailureException("connection lost")).when(tallies).findVotes(any());
         assertRejected(publish(proposal()), 500, 1);
         assertThat(ownProposals()).isZero();
     }

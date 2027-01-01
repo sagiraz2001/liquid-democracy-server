@@ -1,19 +1,16 @@
 package com.college.services;
 
 import com.college.exceptions.ApiException;
-import com.college.models.MyVote;
 import com.college.models.Proposal;
 import com.college.models.ProposalBoard;
 import com.college.models.ProposalCounts;
+import com.college.models.ProposalOutcome;
 import com.college.models.ProposalResult;
 import com.college.models.ProposalStatus;
 import com.college.models.ProposalTopic;
 import com.college.models.ProposalView;
-import com.college.models.Tally;
 import com.college.models.User;
-import com.college.models.VoteChoice;
 import com.college.repositories.ProposalRepository;
-import com.college.repositories.VoteRepository;
 import com.college.requests.CreateProposalRequest;
 import com.college.utils.ErrorCodes;
 import org.springframework.stereotype.Service;
@@ -28,6 +25,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -53,18 +51,15 @@ public class ProposalService {
     private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}");
 
     private final ProposalRepository proposalRepository;
-    private final VoteRepository voteRepository;
     private final TallyService tallyService;
     private final IpRateLimiter rateLimiter;
     private final TransactionTemplate transactionTemplate;
     private final TransactionTemplate oneSnapshot;
     private final Clock clock;
 
-    public ProposalService(ProposalRepository proposalRepository, VoteRepository voteRepository,
-                           TallyService tallyService, IpRateLimiter rateLimiter,
-                           PlatformTransactionManager transactionManager, Clock clock) {
+    public ProposalService(ProposalRepository proposalRepository, TallyService tallyService,
+                           IpRateLimiter rateLimiter, PlatformTransactionManager transactionManager, Clock clock) {
         this.proposalRepository = proposalRepository;
-        this.voteRepository = voteRepository;
         this.tallyService = tallyService;
         this.rateLimiter = rateLimiter;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
@@ -99,19 +94,19 @@ public class ProposalService {
         return views(List.of(proposal), viewer, now()).get(0);
     }
 
-    /** The part of a proposal that everybody may see live. */
-    ProposalResult result(long id) {
+    /** The current result for everybody who is watching, with each viewer's own vote. */
+    ProposalResult result(long id, Collection<Long> viewerIds) {
         Proposal proposal = find(id);
         Instant now = now();
-        return new ProposalResult(proposal, tallyService.tallies(List.of(proposal), now).get(id), now);
+        return new ProposalResult(proposal, tallyService.outcomes(List.of(proposal), viewerIds, now).get(id), now);
     }
 
     private List<ProposalView> views(List<Proposal> proposals, User viewer, Instant now) {
-        Map<Long, Tally> tallies = tallyService.tallies(proposals, now);
-        Map<Long, VoteChoice> ownChoices =
-                voteRepository.findChoices(viewer.id(), proposals.stream().map(Proposal::id).toList());
-        return proposals.stream().map(proposal -> new ProposalView(proposal, tallies.get(proposal.id()),
-                MyVote.of(ownChoices.get(proposal.id())), now)).toList();
+        Map<Long, ProposalOutcome> outcomes = tallyService.outcomes(proposals, List.of(viewer.id()), now);
+        return proposals.stream().map(proposal -> {
+            ProposalOutcome outcome = outcomes.get(proposal.id());
+            return new ProposalView(proposal, outcome.tally(), outcome.votesByViewer().get(viewer.id()), now);
+        }).toList();
     }
 
     private Proposal find(long id) {

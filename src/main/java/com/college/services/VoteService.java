@@ -21,8 +21,6 @@ import java.util.function.Consumer;
 @Service
 public class VoteService {
 
-    private static final String COMMUNITY = "COMMUNITY";
-
     private final ProposalRepository proposalRepository;
     private final VoteRepository voteRepository;
     private final ProposalService proposalService;
@@ -69,7 +67,7 @@ public class VoteService {
     }
 
     private ProposalView change(User voter, long proposalId, Consumer<Instant> change) {
-        if (!COMMUNITY.equals(voter.scope())) {
+        if (!voter.isInCommunity()) {
             throw new ApiException(ErrorCodes.ERROR_CODE_NOT_FOUND); // Community proposals do not exist for them
         }
         Proposal proposal = transactionTemplate.execute(status -> {

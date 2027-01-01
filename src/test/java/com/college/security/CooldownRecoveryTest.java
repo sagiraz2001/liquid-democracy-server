@@ -3,6 +3,7 @@ package com.college.security;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockReset;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.junit.jupiter.api.BeforeEach;
 
@@ -18,7 +19,8 @@ class CooldownRecoveryTest extends SecurityTestBase {
 
     private static final Instant START = Instant.parse("2027-01-01T10:00:00Z");
 
-    @MockitoBean
+    /** Not reset after a test: scheduled jobs of a server that waits for its next test still need the time. */
+    @MockitoBean(reset = MockReset.NONE)
     private Clock clock;
 
     @BeforeEach

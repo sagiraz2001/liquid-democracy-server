@@ -7,11 +7,8 @@ import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.Collection;
-import java.util.HashMap;
-import java.util.Map;
 
-/** Personal votes. A vote is always read for one named user; results are counted in TallyRepository. */
+/** Stores personal votes. They are read in TallyRepository, where results are counted. */
 @Repository
 public class VoteRepository {
 
@@ -37,18 +34,5 @@ public class VoteRepository {
     public void delete(long proposalId, long userId) {
         jdbcTemplate.update("DELETE FROM votes WHERE proposal_id = :proposalId AND user_id = :userId",
                 new MapSqlParameterSource("proposalId", proposalId).addValue("userId", userId));
-    }
-
-    /** The user's own choices by proposal ID. Proposals without a vote of this user are missing from the map. */
-    public Map<Long, VoteChoice> findChoices(long userId, Collection<Long> proposalIds) {
-        Map<Long, VoteChoice> choices = new HashMap<>();
-        jdbcTemplate.query("""
-                SELECT proposal_id, choice FROM votes
-                WHERE user_id = :userId AND proposal_id = ANY(:proposalIds)""",
-                new MapSqlParameterSource("userId", userId).addValue("proposalIds", proposalIds.toArray(Long[]::new)),
-                rs -> {
-                    choices.put(rs.getLong("proposal_id"), VoteChoice.valueOf(rs.getString("choice")));
-                });
-        return choices;
     }
 }

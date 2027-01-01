@@ -57,9 +57,12 @@ abstract class SecurityTestBase {
     void removeTestData() {
         List<Object[]> created = jdbc.queryForList("SELECT proposal_id FROM proposal_snapshots", Long.class).stream()
                 .filter(id -> !snapshotsBefore.contains(id)).map(id -> new Object[]{id}).toList();
+        jdbc.batchUpdate("DELETE FROM proposal_vote_resolutions WHERE proposal_id = ?", created);
         jdbc.batchUpdate("DELETE FROM proposal_snapshots WHERE proposal_id = ?", created);
         String testUsers = "(SELECT id FROM users WHERE email LIKE ?)";
         String emails = "%" + TEST_DOMAIN;
+        jdbc.update("DELETE FROM delegations WHERE delegator_id IN " + testUsers + " OR delegate_id IN " + testUsers,
+                emails, emails);
         jdbc.update("DELETE FROM votes WHERE user_id IN " + testUsers, emails);
         jdbc.update("DELETE FROM votes WHERE proposal_id IN (SELECT id FROM proposals WHERE created_by IN "
                 + testUsers + ")", emails);

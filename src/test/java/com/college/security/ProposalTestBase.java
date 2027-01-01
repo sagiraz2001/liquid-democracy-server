@@ -2,6 +2,7 @@ package com.college.security;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.BeforeEach;
+import org.springframework.test.context.bean.override.mockito.MockReset;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.net.http.HttpRequest;
@@ -27,7 +28,8 @@ abstract class ProposalTestBase extends SecurityTestBase {
     static final String TITLE = "הארכת המנוחה בין טיסות";
     static final String DESCRIPTION = "הצעה להאריך את זמן המנוחה בין טיסות לילה.";
 
-    @MockitoBean
+    /** Not reset after a test: scheduled jobs of a server that waits for its next test still need the time. */
+    @MockitoBean(reset = MockReset.NONE)
     Clock clock;
 
     String email;

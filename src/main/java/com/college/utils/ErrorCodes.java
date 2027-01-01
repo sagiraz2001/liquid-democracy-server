@@ -17,6 +17,10 @@ public final class ErrorCodes {
     public static final int ERROR_CODE_VOTING_ENDED = 12;
     public static final int ERROR_CODE_TOO_MANY_VOTES = 13;
     public static final int ERROR_CODE_TOO_MANY_STREAMS = 14;
+    public static final int ERROR_CODE_SELF_DELEGATION = 15;
+    public static final int ERROR_CODE_DELEGATION_CYCLE = 16;
+    public static final int ERROR_CODE_DELEGATE_NOT_FOUND = 17;
+    public static final int ERROR_CODE_TOO_MANY_DELEGATIONS = 18;
 
     private ErrorCodes() {
     }

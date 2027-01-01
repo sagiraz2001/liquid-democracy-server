@@ -94,6 +94,14 @@ public class ProposalRepository {
                 new MapSqlParameterSource("ids", ids.toArray(Long[]::new)), Long.class);
     }
 
+    /** Closed proposals whose result nobody has needed yet, so it is not frozen. Usually there are none. */
+    public List<Proposal> findClosedWithoutResult(Instant now) {
+        return jdbcTemplate.query(COLUMNS + FROM_COMMUNITY + """
+                AND p.closes_at <= :now
+                AND NOT EXISTS (SELECT 1 FROM proposal_snapshots s WHERE s.proposal_id = p.id)""",
+                new MapSqlParameterSource("now", utc(now)), PROPOSAL_MAPPER);
+    }
+
     /**
      * A null filter means "all". Open proposals come first (closing soonest first), then scheduled
      * (opening soonest first), then closed (closed most recently first).
