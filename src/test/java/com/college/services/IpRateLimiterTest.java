@@ -15,7 +15,7 @@ class IpRateLimiterTest {
     private static final String IP = "10.0.0.1";
 
     private final Clock clock = mock(Clock.class);
-    private final IpRateLimiter limiter = new IpRateLimiter(clock, 2, 1, 2, 3, 2, 3);
+    private final IpRateLimiter limiter = new IpRateLimiter(clock, 2, 1, 2, 3, 2, 3, 2, 3);
 
     @Test
     void limitIsPerAddressAndPerActionAndEndsAfterAMinute() {
@@ -74,6 +74,23 @@ class IpRateLimiterTest {
         when(clock.instant()).thenReturn(START.plusSeconds(60));
         assertThat(limiter.allowVote(1)).isTrue();
         assertThat(limiter.allowVoteRequest("session1", IP)).isTrue();
+    }
+
+    @Test
+    void delegationsHaveTheirOwnLimits() {
+        when(clock.instant()).thenReturn(START);
+        assertThat(limiter.allowVoteRequest("session1", IP)).isTrue();
+        assertThat(limiter.allowDelegationRequest("session1", IP)).isTrue();
+        assertThat(limiter.allowDelegationRequest("session1", IP)).isTrue();
+        assertThat(limiter.allowDelegationRequest("session1", IP)).isFalse();
+        assertThat(limiter.allowDelegationRequest("session2", IP)).isTrue();
+        assertThat(limiter.allowDelegationRequest("session3", IP)).isFalse();
+        assertThat(limiter.allowVoteRequest("session1", IP)).isTrue();
+
+        assertThat(limiter.allowDelegation(1)).isTrue();
+        assertThat(limiter.allowDelegation(1)).isTrue();
+        assertThat(limiter.allowDelegation(1)).isFalse();
+        assertThat(limiter.allowVote(1)).isTrue();
     }
 
     @Test

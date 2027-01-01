@@ -1,12 +1,20 @@
 package com.college.security;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -82,10 +90,17 @@ abstract class VoteTestBase extends ProposalTestBase {
                 .map(field -> tally.get(field).asInt())).allMatch(count -> count >= 0);
     }
 
-    /** choice is FOR, AGAINST, or null for a member who has not voted. */
+    /**
+     * The own vote of a member without a delegate, with exactly these fields. choice is FOR, AGAINST, or null for
+     * a member who has not voted.
+     */
     static void assertMyVote(JsonNode myVote, String choice) {
-        assertThat(myVote.toString()).isEqualTo(choice == null ? "{\"status\":\"NOT_COUNTED\",\"choice\":null}"
-                : "{\"status\":\"VOTED_DIRECT\",\"choice\":\"" + choice + "\"}");
+        String quoted = choice == null ? "null" : "\"" + choice + "\"";
+        assertThat(myVote.toString()).startsWith(("{\"status\":\"%s\",\"choice\":%s,\"wasEligible\":true,"
+                + "\"overrodeDelegation\":false,\"notCountedReason\":%s,\"stoppedByOverride\":false,\"path\":[{\"userId\":")
+                .formatted(choice == null ? "NOT_COUNTED" : "VOTED_DIRECT", quoted, choice == null ? "\"NO_DELEGATE\"" : "null"))
+                .endsWith("\"role\":\"YOU\",\"choice\":" + quoted + "}]}");
+        assertThat(myVote.get("path")).hasSize(1);
     }
 
     /** Like every 400, but with another status and code: the message is in Hebrew only. */
@@ -116,5 +131,25 @@ abstract class VoteTestBase extends ProposalTestBase {
         Map<String, Object> body = proposalWith("openNow", true);
         body.put("closesAt", closesAt.toString());
         return body;
+    }
+
+    /** Every statement of the server goes through JdbcTemplate, which logs it at DEBUG level. */
+    static long statementsOf(Callable<?> request) throws Exception {
+        Logger logger = (Logger) LoggerFactory.getLogger(JdbcTemplate.class);
+        Level level = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.setLevel(Level.DEBUG);
+        logger.setAdditive(false);
+        logger.addAppender(appender);
+        try {
+            request.call();
+            return new ArrayList<>(appender.list).stream()
+                    .filter(event -> event.getMessage().contains("Executing") && event.getMessage().contains("[")).count();
+        } finally {
+            logger.detachAppender(appender);
+            logger.setAdditive(true);
+            logger.setLevel(level);
+        }
     }
 }

@@ -12,7 +12,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Limits requests in windows of one minute. The limit per IP address is loose, because a whole office can share
  * one address. It stops mass registration and trying one password on many emails, which the cooldown
- * per email (LoginAttemptService) does not see. Publishing and voting also have a stricter limit per user.
+ * per email (LoginAttemptService) does not see. Publishing, voting and delegating also have a
+ * stricter limit per user.
  */
 @Service
 public class IpRateLimiter {
@@ -27,6 +28,8 @@ public class IpRateLimiter {
     private final int proposalsPerIp;
     private final int votesPerUser;
     private final int votesPerIp;
+    private final int delegationsPerUser;
+    private final int delegationsPerIp;
 
     public IpRateLimiter(Clock clock,
                          @Value("${auth.rate-limit.login-per-minute}") int loginsPerMinute,
@@ -34,7 +37,9 @@ public class IpRateLimiter {
                          @Value("${proposals.rate-limit.user-per-minute}") int proposalsPerUser,
                          @Value("${proposals.rate-limit.ip-per-minute}") int proposalsPerIp,
                          @Value("${votes.rate-limit.user-per-minute}") int votesPerUser,
-                         @Value("${votes.rate-limit.ip-per-minute}") int votesPerIp) {
+                         @Value("${votes.rate-limit.ip-per-minute}") int votesPerIp,
+                         @Value("${delegations.rate-limit.user-per-minute}") int delegationsPerUser,
+                         @Value("${delegations.rate-limit.ip-per-minute}") int delegationsPerIp) {
         this.clock = clock;
         this.loginsPerMinute = loginsPerMinute;
         this.registrationsPerMinute = registrationsPerMinute;
@@ -42,6 +47,8 @@ public class IpRateLimiter {
         this.proposalsPerIp = proposalsPerIp;
         this.votesPerUser = votesPerUser;
         this.votesPerIp = votesPerIp;
+        this.delegationsPerUser = delegationsPerUser;
+        this.delegationsPerIp = delegationsPerIp;
     }
 
     public boolean allowLogin(String clientIp) {
@@ -58,21 +65,33 @@ public class IpRateLimiter {
                 && countRequest("proposal-ip|" + ClientNetwork.of(clientIp)) <= proposalsPerIp;
     }
 
-    /**
-     * Checked before the session is looked up, so that a flood never reaches the database. The user is not known
-     * yet, so the session stands for them. The address is checked first without counting, because otherwise
-     * forged sessions could fill the memory with keys.
-     */
     public boolean allowVoteRequest(String sessionKey, String clientIp) {
-        String ipKey = "vote-ip|" + ClientNetwork.of(clientIp);
-        return requestsNow(ipKey) < votesPerIp
-                && countRequest("vote-session|" + sessionKey) <= votesPerUser
-                && countRequest(ipKey) <= votesPerIp;
+        return allowBeforeSessionCheck("vote", sessionKey, votesPerUser, clientIp, votesPerIp);
     }
 
     /** The same limit for all sessions of one user together. */
     public boolean allowVote(long userId) {
         return countRequest("vote-user|" + userId) <= votesPerUser;
+    }
+
+    public boolean allowDelegationRequest(String sessionKey, String clientIp) {
+        return allowBeforeSessionCheck("delegation", sessionKey, delegationsPerUser, clientIp, delegationsPerIp);
+    }
+
+    public boolean allowDelegation(long userId) {
+        return countRequest("delegation-user|" + userId) <= delegationsPerUser;
+    }
+
+    /**
+     * Checked before the session is looked up, so that a flood never reaches the database. The user is not known
+     * yet, so the session stands for them. The address is checked first without counting, because otherwise
+     * forged sessions could fill the memory with keys.
+     */
+    private boolean allowBeforeSessionCheck(String action, String sessionKey, int perSession, String clientIp, int perIp) {
+        String ipKey = action + "-ip|" + ClientNetwork.of(clientIp);
+        return requestsNow(ipKey) < perIp
+                && countRequest(action + "-session|" + sessionKey) <= perSession
+                && countRequest(ipKey) <= perIp;
     }
 
     private int requestsNow(String key) {

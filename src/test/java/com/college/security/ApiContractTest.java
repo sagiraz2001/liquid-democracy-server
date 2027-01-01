@@ -1,9 +1,11 @@
 package com.college.security;
 
+import com.college.models.MyVote;
 import com.college.models.ProposalStatus;
 import com.college.models.ProposalTopic;
 import com.college.utils.ErrorCodes;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -26,7 +28,7 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** The client is built from docs/api-contract.md, so the document is compared with the running server. */
-class ApiContractTest extends VoteTestBase {
+class ApiContractTest extends DelegationTestBase {
 
     private static final List<String> HEBREW_TOPICS = List.of("תנאי עבודה ושכר", "רווחה ואירועי חברה",
             "תפעול וטיסות", "בטיחות ונהלים", "טכנולוגיה ומערכות", "כללי");
@@ -98,23 +100,106 @@ class ApiContractTest extends VoteTestBase {
     @Test
     void documentedVoteAndEventHaveExactlyTheRealFields() throws Exception {
         List<JsonNode> examples = jsonExamples(votingSection());
-        assertThat(examples).hasSize(3);
+        assertThat(examples).hasSize(4);
         long id = openProposal();
-        JsonNode voted = bodyOf(vote(id, examples.get(0).toString()), 200); // The documented request is accepted
-        assertThat(fields(voted)).isEqualTo(fields(examples.get(1)));
-        assertSameTallyAndVoteFields(voted, examples.get(1));
-        assertThat(voted.get("myVote")).isEqualTo(examples.get(1).get("myVote"));
-        assertThat(fields(bodyOf(cancelVote(id), 200))).isEqualTo(fields(examples.get(1)));
+        JsonNode voted = bodyOf(vote(id, examples.get(1).toString()), 200); // The documented request is accepted
+        assertThat(fields(voted)).isEqualTo(fields(examples.get(2)));
+        assertSameTallyAndVoteFields(voted, examples.get(2));
+        assertThat(describe(voted.get("myVote"))).isEqualTo("VOTED_DIRECT FOR: דנה לוי YOU FOR")
+                .isEqualTo(describe(examples.get(2).get("myVote")));
+        assertThat(fields(bodyOf(cancelVote(id), 200))).isEqualTo(fields(examples.get(2)));
 
         try (EventStream stream = new EventStream(http,
                 request("/proposals/" + id + "/stream").header("Cookie", cookie).GET().build())) {
             JsonNode event = stream.nextTally();
-            assertThat(fields(event)).isEqualTo(fields(examples.get(2)));
-            assertThat(fields(event.get("tally"))).isEqualTo(fields(examples.get(2).get("tally")));
+            assertThat(fields(event)).isEqualTo(fields(examples.get(3)));
+            assertSameTallyAndVoteFields(event, examples.get(3));
         }
-        for (JsonNode example : examples.subList(1, 3)) {
+        for (JsonNode example : examples.subList(2, 4)) {
             assertInvariant(example.get("tally"));
         }
+    }
+
+    /** The example is played with real members, and must come out exactly as documented, except for the IDs. */
+    @Test
+    void documentedVotePathIsWhatTheServerReturns() throws Exception {
+        JsonNode example = jsonExamples(votingSection()).get(0);
+        List<Member> members = new ArrayList<>();
+        for (JsonNode step : example.get("path")) {
+            members.add(member(step.get("fullName").asText(), step.get("department").asText()));
+        }
+        delegate(members.get(0), members.get(1));
+        delegate(members.get(1), members.get(2));
+        long id = openProposal();
+        voteAs(members.get(1), id, AGAINST);
+        JsonNode real = proposalAs(members.get(0), id).get("myVote");
+        for (JsonNode path : List.of(example.get("path"), real.get("path"))) {
+            path.forEach(step -> ((ObjectNode) step).put("userId", 0));
+        }
+        assertThat(real).isEqualTo(example);
+
+        String section = votingSection();
+        for (Enum<?>[] values : List.of(MyVote.Status.values(), MyVote.Role.values())) {
+            assertThat(section).contains(names(values).stream().map(name -> "\n| `" + name + "` | ").toList());
+        }
+        assertThat(section).contains(names(MyVote.NotCountedReason.values()).stream().map(name -> "`" + name + "`").toList());
+    }
+
+    @Test
+    void documentedDelegationResponsesAreTheRealOnes() throws Exception {
+        List<JsonNode> examples = jsonExamples(delegationSection());
+        assertThat(examples).hasSize(4);
+        JsonNode documentedState = examples.get(0);
+        JsonNode documentedCandidates = examples.get(1);
+        JsonNode documentedCycle = examples.get(3);
+        Member noa = member("נועה לוי", "מוצר ועיצוב");
+        Member omer = member("עומר כהן");
+        Member yael = member("יעל ישראלי", "מטה והנהלה");
+        delegate(noa, omer);
+        JsonNode state = delegate(omer, yael);
+        assertThat(fields(state)).isEqualTo(fields(documentedState));
+        assertThat(fields(state.get("delegate"))).isEqualTo(fields(documentedState.get("delegate")))
+                .isEqualTo(fields(documentedState.get("outgoingChain").get(0)));
+        assertThat(fields(state.get("incoming"))).isEqualTo(fields(documentedState.get("incoming")));
+        assertThat(fields(state.get("incoming").get("directDelegators").get(0)))
+                .isEqualTo(fields(documentedState.get("incoming").get("directDelegators").get(0)));
+
+        assertThat(fields(examples.get(2))).containsExactly("delegateId");
+        JsonNode candidates = bodyOf(get(noa, "/delegations/candidates"), 200);
+        assertThat(fields(candidates)).isEqualTo(fields(documentedCandidates));
+        assertThat(fields(candidates.get("candidates").get(0))).isEqualTo(fields(documentedCandidates.get("candidates").get(0)));
+
+        JsonNode cycle = bodyOf(choose(yael, noa.id()), 409);
+        for (JsonNode path : List.of(cycle.get("cyclePath"), documentedCycle.get("cyclePath"))) {
+            path.forEach(step -> ((ObjectNode) step).put("id", 0));
+        }
+        assertThat(cycle).isEqualTo(documentedCycle);
+
+        try (EventStream stream = new EventStream(http,
+                request("/delegations/stream").header("Cookie", omer.cookie()).GET().build())) {
+            Set<String> expected = fields(documentedState);
+            expected.removeAll(Set.of("success", "errorCode"));
+            assertThat(fields(stream.nextDelegation())).isEqualTo(expected);
+        }
+    }
+
+    /** Status, code and message of every row, in order. The limits (429) are checked in their own tests. */
+    @Test
+    void documentedDelegationErrorsAreTheRealOnes() throws Exception {
+        Member noa = member("נועה");
+        Member omer = member("עומר");
+        delegate(noa, omer);
+        List<String> real = new ArrayList<>();
+        for (HttpResponse<String> response : List.of(choose(noa, 0), get(noa, "/delegations/candidates?q=" + "a".repeat(256)),
+                putDelegate(noa.cookie(), "{"), choose(noa, noa.id()), choose(omer, noa.id()), choose(noa, 999_999_999_999L))) {
+            JsonNode body = json.readTree(response.body());
+            real.add(response.statusCode() + " " + body.get("errorCode") + " " + body.get("message").asText());
+        }
+        real.add("429 18 " + DELEGATION_LIMIT_MESSAGE);
+        real.add("429 14 " + ProposalStreamTest.LIMIT_MESSAGE);
+        assertThat(Pattern.compile("(?m)^\\| [^|]+ \\| (\\d{3}) \\| `(\\d+)` \\| ([\u05d0-\u05ea][^|`]*) \\|$")
+                .matcher(delegationSection()).results()
+                .map(row -> row.group(1) + " " + row.group(2) + " " + row.group(3))).containsExactlyElementsOf(real);
     }
 
     /** Status, code and message of every row, in order. The limits (429) are checked in their own tests. */
@@ -150,14 +235,14 @@ class ApiContractTest extends VoteTestBase {
     }
 
     @Test
-    void documentedProposalEndpointsAreTheOnlyOnes() throws Exception {
+    void documentedEndpointsAreTheOnlyOnes() throws Exception {
         Set<String> real = new TreeSet<>();
         mappings.getHandlerMethods().keySet().forEach(mapping -> mapping.getPatternValues().stream()
-                .filter(path -> path.startsWith("/proposals"))
+                .filter(path -> path.startsWith("/proposals") || path.startsWith("/delegations"))
                 .forEach(path -> mapping.getMethodsCondition().getMethods()
                         .forEach(method -> real.add(method + " " + path))));
-        assertThat(Pattern.compile("(?m)^\\| ([A-Z]+) \\| `(/proposals[^`]*)` \\|")
-                .matcher(proposalsSection() + votingSection()).results().map(row -> row.group(1) + " " + row.group(2)))
+        assertThat(Pattern.compile("(?m)^\\| ([A-Z]+) \\| `(/(?:proposals|delegations)[^`]*)` \\|")
+                .matcher(proposalsSection() + votingSection() + delegationSection()).results().map(row -> row.group(1) + " " + row.group(2)))
                 .containsExactlyInAnyOrderElementsOf(real);
     }
 
@@ -166,13 +251,18 @@ class ApiContractTest extends VoteTestBase {
     void documentedLimitsAreTheRealDefaults() throws Exception {
         String settings = read("src/main/resources/application.properties");
         assertThat(settings).contains("${VOTES_PER_USER_PER_MINUTE:30}", "${VOTES_PER_IP_PER_MINUTE:120}",
-                "${STREAMS_PER_USER:5}", "${STREAM_MAX_SECONDS:1800}", "heartbeat-ms=25000", "status-check-ms=2000");
+                "${STREAMS_PER_USER:5}", "${STREAM_MAX_SECONDS:1800}", "heartbeat-ms=25000", "status-check-ms=2000",
+                "${DELEGATIONS_PER_USER_PER_MINUTE:30}", "${DELEGATIONS_PER_IP_PER_MINUTE:120}",
+                "delegations.stream.max-per-user=${STREAMS_PER_USER:5}");
+        assertThat(delegationSection()).contains("30 changes per minute for one user (`DELEGATIONS_PER_USER_PER_MINUTE`)",
+                "120 for one IP address (`DELEGATIONS_PER_IP_PER_MINUTE`)", "5 open streams per user**");
         assertThat(votingSection()).contains("30 vote requests per minute for one user (`VOTES_PER_USER_PER_MINUTE`)",
                 "120 for one IP address (`VOTES_PER_IP_PER_MINUTE`)", "5 open streams per user** (`STREAMS_PER_USER`)",
                 "after 30 minutes (`STREAM_MAX_SECONDS`)", "every 25 seconds", "within about 2 seconds");
     }
 
     private static void assertSameTallyAndVoteFields(JsonNode real, JsonNode documented) {
+        assertThat(fields(real.get("myVote").get("path").get(0))).isEqualTo(fields(documented.get("myVote").get("path").get(0)));
         assertThat(fields(real.get("tally"))).isEqualTo(fields(documented.get("tally")));
         assertThat(fields(real.get("myVote"))).isEqualTo(fields(documented.get("myVote")));
     }
@@ -197,6 +287,10 @@ class ApiContractTest extends VoteTestBase {
 
     private static String votingSection() throws Exception {
         return section(6);
+    }
+
+    private static String delegationSection() throws Exception {
+        return section(7);
     }
 
     private static String section(int number) throws Exception {

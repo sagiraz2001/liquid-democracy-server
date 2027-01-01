@@ -56,10 +56,18 @@ final class EventStream implements AutoCloseable {
 
     /** The next event must be a tally with exactly the documented fields. */
     JsonNode nextTally() throws Exception {
+        return next("tally", "proposalId", "status", "tally", "myVote", "serverTime");
+    }
+
+    JsonNode nextDelegation() throws Exception {
+        return next("delegation", "delegate", "outgoingChain", "incoming", "serverTime");
+    }
+
+    private JsonNode next(String name, String... fields) throws Exception {
         String event = events.poll(8, TimeUnit.SECONDS);
-        assertThat(event).isNotNull().startsWith("event:tally\ndata:{");
+        assertThat(event).isNotNull().startsWith("event:" + name + "\ndata:{");
         JsonNode data = json.readTree(event.substring(event.indexOf('{')));
-        assertThat(data.fieldNames()).toIterable().containsExactly("proposalId", "status", "tally", "serverTime");
+        assertThat(data.fieldNames()).toIterable().containsExactly(fields);
         return data;
     }
 

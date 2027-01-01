@@ -16,7 +16,7 @@ Living contract between `liquid-democracy-server` and `liquid-democracy-client`.
 | --- | --- | --- |
 | `success` | boolean | Whether the request succeeded |
 | `errorCode` | integer or `null` | `null` on success, otherwise a code from section 3 |
-| `message` | string, optional | Hebrew explanation for the user. Present only where an endpoint documents it (currently a rejected password in `POST /auth/register`, every HTTP 400 in `/proposals`, and the voting errors in section 6), otherwise the field is absent. Base logic on `errorCode`, never on this text |
+| `message` | string, optional | Hebrew explanation for the user. Present only where an endpoint documents it (currently a rejected password in `POST /auth/register`, every HTTP 400 in `/proposals` and `/delegations`, and the errors in sections 6 and 7), otherwise the field is absent. Base logic on `errorCode`, never on this text |
 
 Payload fields sit at the top level beside these two; there is no `data` wrapper.
 
@@ -94,7 +94,11 @@ Source: `com.college.utils.ErrorCodes`. Never reuse or renumber a published code
 | `11` | `ERROR_CODE_VOTING_NOT_STARTED` | 409 | The proposal is scheduled, so it cannot be voted on yet |
 | `12` | `ERROR_CODE_VOTING_ENDED` | 409 | The proposal is closed, so votes can no longer change |
 | `13` | `ERROR_CODE_TOO_MANY_VOTES` | 429 | Too many vote requests from one user or IP address in a minute |
-| `14` | `ERROR_CODE_TOO_MANY_STREAMS` | 429 | The user already has the maximum number of live result streams open |
+| `14` | `ERROR_CODE_TOO_MANY_STREAMS` | 429 | The user already has the maximum number of live streams of this kind open |
+| `15` | `ERROR_CODE_SELF_DELEGATION` | 400 | Members cannot choose themselves as delegate |
+| `16` | `ERROR_CODE_DELEGATION_CYCLE` | 409 | The choice would close a cycle; the earlier delegate stays. The response also has `cyclePath` |
+| `17` | `ERROR_CODE_DELEGATE_NOT_FOUND` | 404 | The chosen delegate does not exist or is not in the community |
+| `18` | `ERROR_CODE_TOO_MANY_DELEGATIONS` | 429 | Too many delegation changes from one user or IP address in a minute |
 
 A request from a disallowed CORS origin is rejected by Spring with a plain-text 403 before it reaches a controller.
 
@@ -105,8 +109,6 @@ Numbers are assigned on implementation.
 | Name | Meaning |
 | --- | --- |
 | `ERROR_CODE_FORBIDDEN` | Authenticated, but not permitted |
-| `ERROR_CODE_SELF_DELEGATION` | Member chose themselves as delegate |
-| `ERROR_CODE_DELEGATION_CYCLE` | Delegation would create a cycle; the previous delegate is preserved |
 
 ## 4. Auth `[IMPLEMENTED]`
 
@@ -254,7 +256,11 @@ The texts may be improved later, so do not compare them in code.
   "closesAt": "2027-01-08T10:00:00Z",
   "createdAt": "2027-01-01T10:00:00Z",
   "tally": { "forDirect": 5, "forTotal": 5, "againstDirect": 2, "againstTotal": 2, "notCounted": 13, "eligibleVoters": 20, "isFinal": false },
-  "myVote": { "status": "VOTED_DIRECT", "choice": "FOR" }
+  "myVote": {
+    "status": "VOTED_DIRECT", "choice": "FOR", "wasEligible": true, "overrodeDelegation": false,
+    "notCountedReason": null, "stoppedByOverride": false,
+    "path": [{ "userId": 1, "fullName": "דנה לוי", "department": "תחזוקה", "role": "YOU", "choice": "FOR" }]
+  }
 }
 ```
 
@@ -341,7 +347,7 @@ Source: `com.college.controllers.ProposalController`. Every endpoint requires th
 - Voting, changing and cancelling are possible only while the status is `OPEN`: from `opensAt`, inclusive, until `closesAt`, exclusive, by the server clock.
 - One member has at most one vote per proposal, also when several requests arrive together. The last one stored wins.
 - **The voter is always the logged-in user.** `userId`, `scope`, `isFinal`, `status` and any other field are ignored.
-- **Privacy:** responses hold only totals and the caller's own vote, never who else voted or how.
+- **Privacy:** responses hold only totals and the caller's own vote. The one exception is the path of that vote, which shows how the member who decides it voted.
 
 ### Tally object
 
@@ -350,7 +356,7 @@ Returned as `tally` in every proposal, vote response and live update.
 | Field | Meaning |
 | --- | --- |
 | `forDirect`, `againstDirect` | Members who voted personally |
-| `forTotal`, `againstTotal` | Direct votes plus votes that arrive through delegates. Equal to the direct numbers until delegation exists |
+| `forTotal`, `againstTotal` | Direct votes plus votes that arrive through delegates. Never smaller than the direct numbers |
 | `notCounted` | Eligible members whose vote does not count for either side |
 | `eligibleVoters` | Community members who registered before `closesAt` |
 | `isFinal` | `true` once the proposal is closed. The numbers then never change, also when members register later |
@@ -359,7 +365,48 @@ In every status, `forTotal + againstTotal + notCounted = eligibleVoters`, and no
 
 ### `myVote` object
 
-The caller's own vote: `status` is `VOTED_DIRECT` with `choice` `FOR` or `AGAINST`, or `NOT_COUNTED` with `choice` `null`. Delegation will add another `status`, so treat an unknown one as a general case.
+How the caller's own vote counts, and the path it takes ("המסלול של הקול שלי"). Here Noa chose Omer, Omer chose Yael, and Omer voted personally:
+
+```json
+{
+  "status": "VOTED_DELEGATED",
+  "choice": "AGAINST",
+  "wasEligible": true,
+  "overrodeDelegation": false,
+  "notCountedReason": null,
+  "stoppedByOverride": true,
+  "path": [
+    { "userId": 1, "fullName": "נועה לוי", "department": "מוצר ועיצוב", "role": "YOU", "choice": null },
+    { "userId": 2, "fullName": "עומר כהן", "department": "הנדסה", "role": "DECIDED", "choice": "AGAINST" },
+    { "userId": 3, "fullName": "יעל ישראלי", "department": "מטה והנהלה", "role": "BYPASSED", "choice": null }
+  ]
+}
+```
+
+| `status` | Meaning | `choice` |
+| --- | --- | --- |
+| `VOTED_DIRECT` | The caller voted personally | The caller's choice |
+| `VOTED_DELEGATED` | The vote counts through the first member of the chain who voted personally | That member's choice |
+| `NOT_COUNTED` | The vote does not count for either side; see `notCountedReason` | `null` |
+
+| Field | Meaning |
+| --- | --- |
+| `wasEligible` | `false` for a member who registered after the proposal closed, and for a member of another community. `path` is then empty |
+| `overrodeDelegation` | `true` when the caller voted personally although they have a delegate. The delegation itself stays |
+| `notCountedReason` | `NO_DELEGATE`: no personal vote and no delegate. `CHAIN_NOT_VOTED`: nobody in the chain has voted. `REGISTERED_AFTER_CLOSE`. Otherwise `null` (also for a member of another community) |
+| `stoppedByOverride` | `true` when the deciding member has a delegate too, whom their personal vote skipped. That delegate is the last step |
+| `path` | The caller first, then the chain in order |
+
+| `role` | Who | `choice` in the step |
+| --- | --- | --- |
+| `YOU` | The caller, always the first step | The caller's personal choice, or `null` |
+| `FORWARDED` | Did not vote, so the vote moved on to their delegate | `null` |
+| `DECIDED` | Voted personally, and decides for everybody before them | Their choice |
+| `NOT_VOTED` | In a chain where nobody has voted yet | `null` |
+| `BYPASSED` | Skipped by a personal vote: the caller's whole chain when the caller voted, or only the next delegate after `DECIDED` | Always `null`, also if they voted: it is private and has no effect here |
+
+- **Closed proposals** return the stored path. Later changes of delegations, and later members, never alter it.
+- A proposal that closed **before delegation existed** (stage 3) has only totals. `myVote` then shows the personal vote with an empty `path`; without one it is `NOT_COUNTED` with `NO_DELEGATE`.
 
 ### `PUT /proposals/{id}/vote`
 
@@ -376,14 +423,18 @@ The caller's own vote: `status` is `VOTED_DIRECT` with `choice` `FOR` or `AGAINS
   "proposalId": 12,
   "status": "OPEN",
   "tally": { "forDirect": 5, "forTotal": 5, "againstDirect": 2, "againstTotal": 2, "notCounted": 13, "eligibleVoters": 20, "isFinal": false },
-  "myVote": { "status": "VOTED_DIRECT", "choice": "FOR" },
+  "myVote": {
+    "status": "VOTED_DIRECT", "choice": "FOR", "wasEligible": true, "overrodeDelegation": false,
+    "notCountedReason": null, "stoppedByOverride": false,
+    "path": [{ "userId": 1, "fullName": "דנה לוי", "department": "תחזוקה", "role": "YOU", "choice": "FOR" }]
+  },
   "serverTime": "2027-01-01T10:00:00Z"
 }
 ```
 
 ### `DELETE /proposals/{id}/vote`
 
-No body. Returns the same response as `PUT`, with `myVote` `NOT_COUNTED`. Succeeds also when there was no vote.
+No body. Returns the same response as `PUT`. `myVote` is then `VOTED_DELEGATED` or `NOT_COUNTED`: a delegation counts again at once. Succeeds also when there was no vote.
 
 ### Errors
 
@@ -415,43 +466,170 @@ source.addEventListener("tally", (event) => {
 });
 ```
 
-Every event is named `tally`, and its data is the complete current result:
+Every event is named `tally`. Its data is the complete current result and the viewer's own vote:
 
 ```json
 {
   "proposalId": 12,
   "status": "OPEN",
   "tally": { "forDirect": 5, "forTotal": 5, "againstDirect": 2, "againstTotal": 2, "notCounted": 13, "eligibleVoters": 20, "isFinal": false },
+  "myVote": {
+    "status": "VOTED_DIRECT", "choice": "FOR", "wasEligible": true, "overrodeDelegation": false,
+    "notCountedReason": null, "stoppedByOverride": false,
+    "path": [{ "userId": 1, "fullName": "דנה לוי", "department": "תחזוקה", "role": "YOU", "choice": "FOR" }]
+  },
   "serverTime": "2027-01-01T10:00:00Z"
 }
 ```
 
-- **First event:** the current result, immediately after connecting, so a late viewer is up to date. After that, one event for each change. Quick changes may be combined into one event with the latest result, so always replace the old numbers.
+- **First event:** the current result, immediately after connecting, so a late viewer is up to date. After that, one event for each vote in this proposal, and for each delegation change in the community. Quick changes may be combined into one event with the latest result, so always replace the old numbers.
 - **Opening and closing** are announced without a request, within about 2 seconds. At closing time, the last event has `status` `CLOSED` and `isFinal` `true`, and the server ends the stream. A proposal that is already closed sends only that event.
 - **The client must call `source.close()` when `isFinal` is `true`**, and when the user leaves the page.
-- Events have no `myVote`, because everybody gets the same one. Take it from the vote response.
+- **`myVote` is only the viewer's own**, so it also changes live when a delegate votes, switches or cancels, or when the chain changes.
 - A new registration changes `eligibleVoters`, but does not send an event by itself.
 - **Errors** (`8`, `3`, `14`, `9`, in this order) are ordinary JSON responses. `EventSource` cannot read them and does not retry, so load the proposal with `GET /proposals/{id}` to find out the reason.
 - **At most 5 open streams per user** (`STREAMS_PER_USER`), so open one only on the proposal page and not for every card of the list. Browsers also allow only 6 connections to one server over HTTP/1.1.
 - The server sends a comment every 25 seconds to keep the connection alive, and ends each stream after 30 minutes (`STREAM_MAX_SECONDS`). The browser then reconnects by itself, and its session is checked again. Until then, a stream that is already open continues after a logout, so close it when the user logs out.
 
-### My Vote Path `[PLANNED — to be finalized per feature]`
+## 7. Delegation `[IMPLEMENTED]`
 
-- Returns the user's ordered delegation chain, where it stopped and why (personal vote, or nobody voted). Cancelling a personal vote will revert to the active delegate.
-- In real community proposals, the path is available only to the authenticated user, for their own chain. No request parameter selects another user.
-- Each step carries a member name and status: delegated, voted or not voted yet.
-- **Privacy:** For/Against appears only for the user's own personal vote. A delegate's direction is omitted from the response entirely, not merely hidden by the client, including when that delegate decides how the user's vote counts.
+Source: `com.college.controllers.DelegationController`. Every endpoint requires the session cookie, otherwise HTTP 401 with code `8`. Every response has `Cache-Control: no-store`.
 
-Endpoints: _TBD_
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/delegations/me` | My delegate, the chain behind them, and who delegates to me |
+| PUT | `/delegations/me` | Choose a delegate, or replace the earlier one |
+| DELETE | `/delegations/me` | Cancel the delegation |
+| GET | `/delegations/candidates` | Everybody I could choose, with search |
+| GET | `/delegations/stream` | My live delegations (Server-Sent Events) |
 
-## 7. Delegation `[PLANNED — to be finalized per feature]`
+- **One general delegate per member**, for all proposals. A personal vote overrides it for one proposal only, and cancelling that vote brings it back.
+- Delegations are transitive: if Noa chose Omer and Omer chose Yael, Yael's vote also counts for Noa.
+- A change counts at once in every proposal that is not closed, and **never** in a closed one: its result and every member's `myVote` are frozen.
+- **The delegator is always the logged-in user.** `delegatorId`, `userId`, `email`, `scope` and any other field or parameter are ignored.
 
-- Get, set, replace or remove the logged-in user's single general delegate.
-- A delegate must belong to the same dataset (real, simulation or 4-member scenario) as the member.
-- Self-delegation and cycles are rejected with a clear explanation, and the previous delegate remains.
-- Changes affect open proposals, never closed results.
+### Privacy
 
-Endpoints: _TBD_
+- **Who delegates to me** is returned only to me. No path or parameter asks about another member. Only direct delegators are named; the members behind them are only counted (`transitiveBehindCount`).
+- **Emails** are returned only in `/delegations/*`, to logged-in community members, so that two people with the same name and department can be told apart. They never appear in `myVote.path`, `cyclePath`, votes, proposals or logs.
+- **Vote choices** of other members stay private, with one exception: `myVote.path` shows how the member who decides *my* vote voted (section 6).
+- `wouldCreateCycle` and `cyclePath` unavoidably tell me that somebody delegates to me indirectly.
+- Members of the simulation or of the 4-member scenario get 404 with code `9` from every endpoint here. They are never candidates and cannot be chosen.
+
+### `GET /delegations/me`
+
+```json
+{
+  "success": true,
+  "errorCode": null,
+  "delegate": { "id": 2, "fullName": "עומר כהן", "department": "הנדסה", "email": "omer@airflow.co.il" },
+  "outgoingChain": [
+    { "id": 2, "fullName": "עומר כהן", "department": "הנדסה", "email": "omer@airflow.co.il" },
+    { "id": 3, "fullName": "יעל ישראלי", "department": "מטה והנהלה", "email": "yael@airflow.co.il" }
+  ],
+  "incoming": {
+    "directCount": 1,
+    "totalDelegatedCount": 3,
+    "effectiveVotingPower": 4,
+    "directDelegators": [
+      { "id": 9, "fullName": "דן לוי", "department": null, "email": "dan@airflow.co.il", "transitiveBehindCount": 2 }
+    ]
+  },
+  "serverTime": "2027-01-01T10:00:00Z"
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `delegate` | The chosen delegate, or `null` |
+| `outgoingChain` | The delegate, the delegate's delegate, and so on, in order. Empty without a delegate |
+| `directCount` | Members who chose me |
+| `totalDelegatedCount` | Members who chose me, directly or through others |
+| `effectiveVotingPower` | `1 + totalDelegatedCount`: how many votes my personal vote decides, if none of them votes personally |
+| `directDelegators` | Sorted by name. `transitiveBehindCount` is how many more members come through this one |
+
+`department` can be `null` everywhere.
+
+### `GET /delegations/candidates`
+
+Optional query parameters, both up to 255 characters after trimming. An empty one means "all".
+
+- `q`: part of a name, department or email, in upper or lower case. `%` and `_` are ordinary characters.
+- `department`: an exact department name.
+
+```json
+{
+  "success": true,
+  "errorCode": null,
+  "candidates": [
+    { "id": 2, "fullName": "עומר כהן", "department": "הנדסה", "email": "omer@airflow.co.il", "isCurrentDelegate": true, "wouldCreateCycle": false }
+  ],
+  "departments": ["הנדסה", "מטה והנהלה"],
+  "serverTime": "2027-01-01T10:00:00Z"
+}
+```
+
+- Everybody in the community except the caller, sorted by name and then by email. There are no pages.
+- `departments` lists the departments of all candidates, whatever the filters are.
+- `wouldCreateCycle` is a warning to show before the click: this member already delegates to the caller, directly or not. The server checks again on every `PUT`.
+
+### `PUT /delegations/me`
+
+```json
+{ "delegateId": 2 }
+```
+
+Returns HTTP 200 with the same body as `GET /delegations/me`. Choosing the current delegate again changes nothing. A refused choice leaves the earlier delegate as it was.
+
+A choice that would close a cycle returns HTTP 409 with the exact cycle, in order, starting and ending with the caller:
+
+```json
+{
+  "success": false,
+  "errorCode": 16,
+  "message": "בחירה זו יוצרת מעגל האצלה ולכן אינה אפשרית",
+  "cyclePath": [
+    { "id": 3, "fullName": "יעל ישראלי", "department": "מטה והנהלה" },
+    { "id": 1, "fullName": "נועה לוי", "department": "מוצר ועיצוב" },
+    { "id": 2, "fullName": "עומר כהן", "department": "הנדסה" },
+    { "id": 3, "fullName": "יעל ישראלי", "department": "מטה והנהלה" }
+  ]
+}
+```
+
+### `DELETE /delegations/me`
+
+No body. Returns the same as `PUT`, with `delegate` `null`. Succeeds also when there was no delegate.
+
+### Errors of delegation
+
+| Problem | HTTP | Code | `message` |
+| --- | --- | --- | --- |
+| `delegateId` missing, or not a positive whole JSON number | 400 | `3` | יש לבחור נציג מהרשימה. |
+| Search text or department too long | 400 | `3` | טקסט החיפוש ארוך מדי. |
+| Malformed JSON, body or address | 400 | `3` | הבקשה אינה תקינה. |
+| Choosing yourself | 400 | `15` | לא ניתן לבחור בעצמך כנציג |
+| The choice would close a cycle | 409 | `16` | בחירה זו יוצרת מעגל האצלה ולכן אינה אפשרית |
+| Unknown member, or not in the community | 404 | `17` | העובד שנבחר לא נמצא בקהילת AirFlow |
+| Too many changes | 429 | `18` | בוצעו יותר מדי שינויי נציג בדקה האחרונה, נסו שוב בעוד רגע |
+| Too many open streams | 429 | `14` | יותר מדי חלונות פתוחים. סגרו חלון ונסו שוב. |
+
+- **Order for `PUT`:** `18`, `8`, `3`, `9`, `15`, `17`, `16`. Malformed JSON returns `3` before everything else.
+- **Limit:** 30 changes per minute for one user (`DELEGATIONS_PER_USER_PER_MINUTE`), `PUT` and `DELETE` together, and 120 for one IP address (`DELEGATIONS_PER_IP_PER_MINUTE`). It works like the limit for votes, and is counted separately from it.
+
+### `GET /delegations/stream`
+
+```js
+const source = new EventSource(`${baseUrl}/delegations/stream`, { withCredentials: true });
+source.addEventListener("delegation", (event) => setDelegation(JSON.parse(event.data)));
+```
+
+Every event is named `delegation`. Its data is the viewer's own state: the body of `GET /delegations/me` without `success` and `errorCode`.
+
+- **First event:** the current state, immediately after connecting. Then one event after **every** delegation change in the community, also when the viewer's own state is the same, because a distant change can alter `wouldCreateCycle`. If the list of candidates is open, load it again on every event. Quick changes may be combined into one event.
+- There is no last event: call `source.close()` when the user leaves the page or logs out.
+- Heartbeats, the 30-minute limit and reconnecting work as in section 6. **At most 5 open streams per user**, counted separately from live results.
+- **Browsers allow only 6 connections to one server over HTTP/1.1, for all tabs together.** A tab with both streams open uses two of them, so open each stream only where it is shown.
 
 ## 8. Simulation `[PLANNED — to be finalized per feature]`
 
@@ -484,3 +662,4 @@ Endpoints: _TBD_
 | 2026-12-31 | Stage 2: `GET /proposals`, `GET /proposals/{id}`, `POST /proposals`; `serverTime`; the "Time" section is implemented. No new error codes |
 | 2026-12-31 | All rate limits and the login cooldown count an IPv6 /64 network as one client |
 | 2026-12-31 | Stage 3: `PUT` and `DELETE /proposals/{id}/vote`, `GET /proposals/{id}/stream`; `tally` and `myVote` in every proposal; error codes 11–14. The planned `ERROR_CODE_PROPOSAL_NOT_OPEN` became 11 and 12, `ERROR_CODE_NOT_ELIGIBLE` is code 9, and `ERROR_CODE_PROPOSAL_IMMUTABLE` is not needed, because no such endpoint exists |
+| 2027-01-01 | Stage 4: `/delegations/*`; error codes 15–18; totals include delegated votes. `myVote` has five new fields and the status `VOTED_DELEGATED`, and `tally` events now have `myVote`. The earlier plan to hide a delegate's choice was replaced: the path shows the choice of the member who decides the caller's vote |

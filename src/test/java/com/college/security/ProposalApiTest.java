@@ -214,7 +214,8 @@ class ProposalApiTest extends ProposalTestBase {
     /** java.net.http refuses to send such addresses, so this is a raw request. Tomcat rejects most of them itself. */
     @ParameterizedTest
     @ValueSource(strings = {"/proposals/1%5C", "/proposals/1%2F2", "/proposals/%zz", "/proposals/1%00",
-            "/proposals?topic={a}", "/proposals?topic=|", "/proposals?topic=%zz", "/proposals?status=%",
+            "/proposals?topic={a}", "/proposals?topic=|", "/proposals?topic=%zz", "/delegations/candidates?q=%zz", "/delegations/candidates?department=%",
+            "/proposals?status=%",
             "/proposals?topic=%FF", "/proposals?topic=SAFETY%00"})
     void malformedAddressIsInvalidInTheSameForm(String address) throws Exception {
         try (Socket socket = new Socket("localhost", port)) {

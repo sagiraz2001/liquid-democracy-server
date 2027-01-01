@@ -15,7 +15,7 @@ Status: **Decide** = needs a team decision. **Change** = the server will need wo
 | 3 | A real phone needs a reachable address, and HTTPS before `AUTH_COOKIE_SECURE=true` | Change |
 | 4 | Many phones share one mobile-network IPv4 address and therefore one login limit | Decide |
 | 5 | `GET /proposals` returns everything, without pages (postponed on 2026-12-31) | Change |
-| 6 | Live results use `EventSource`, which React Native does not have | Decide |
+| 6 | Live results and live delegations use `EventSource`, which React Native does not have | Decide |
 
 ## 2. Stage 1 — Auth and security
 
@@ -125,12 +125,45 @@ Status: **Decide** = needs a team decision. **Change** = the server will need wo
 - **Do not keep votes for later:** a vote stored offline may arrive after the closing time and gets `409` with code `12`. Show the vote as counted only after the server's answer.
 - `409` with code `11` or `12` means that the phone's clock or data is old: load the proposal again.
 - **Limits:** 30 vote requests a minute per user and 120 per address, then `429` with code `13`. Phones on one mobile network can share an IPv4 address, so check the second number before a large release.
-- `myVote.status` will get another value with delegation. An installed app must show an unknown one as a general text.
+- `myVote.status` got another value in stage 4. An installed app must show an unknown one as a general text.
 
-## 5. History
+## 5. Stage 4 — Delegations
+
+### Live delegations (`GET /delegations/stream`)
+
+- Everything in section 4 about `EventSource`, cookies, batteries and reconnecting applies here too.
+- **Polling as a fallback:** `GET /delegations/me` returns the same data as an event. Loading it when the screen opens, after every change and every 15–30 seconds while it is visible is enough. This needs no server change. **Ready.**
+- **Background:** close the stream when `AppState` leaves `active`. After returning, the first event is the complete current state. **Ready.**
+- **Never ends by itself:** unlike live results, there is no final event, so the app must close the stream when the screen closes and after a logout.
+- **Many events:** every viewer gets an event after every change in the community, also when nothing changed for them. Compare before drawing again. For thousands of phones, the server should send only real changes. **Change**, before a large release.
+- **Becoming a delegate** is worth a push notification, because the member is probably not looking at the screen. Not planned yet.
+
+### Choosing a delegate (`/delegations/me`, `/delegations/candidates`)
+
+- **Lost connection:** `PUT` and `DELETE` are safe to repeat. **Ready.** Send one at a time: if an old request arrives late, the last one to arrive wins.
+- **The warning can be old:** `wouldCreateCycle` was true when the list was loaded. The app must handle `409` with code `16` also for a member without a warning.
+- **Cycle explanation:** the `409` response has `cyclePath`, in order, starting and ending with the caller. Draw it in the app's own dialog; there is no need to load anything else. It contains no emails.
+- **The lock:** simultaneous changes wait for each other on the server, usually for a few milliseconds. A normal request timeout (10 seconds or more) is enough. If it expires, the change may still have been stored: load `GET /delegations/me` before showing an error.
+- **Payload size:** the candidate list returns the whole community, about 200 bytes for each member (1,200 members are about 250 KB). Search with `q` instead of loading everything, wait about 300 ms after the last key, and use `FlatList`. Pages will be needed for larger communities. **Change.**
+- **Search:** a phone keyboard may add a space at the end; the server removes it.
+
+### Privacy on a phone
+
+- The names and emails of incoming delegators belong only to the logged-in member. Keep them in memory, not in `AsyncStorage`, in logs, in analytics or in crash reports, and delete them at logout.
+- Push notifications appear on a locked screen: never write who delegated or how somebody voted in their text.
+- `myVote.path` shows how the deciding member voted. Hide it in the app switcher preview, as banking apps do. **App.**
+
+### Vote path
+
+- `myVote` has new fields, and the path can be as long as the longest chain. Show the first and last steps and let the user open the rest.
+- The diagram must read from right to left, and the direction of the arrows must not depend on the phone's language.
+- An unknown `role` or `notCountedReason` must be shown as a general step, not crash the app.
+
+## 6. History
 
 | Stage | Date | Reviewed |
 | --- | --- | --- |
 | 1 — Auth and security | 2026-12-31 | Retrospective review of `AuthController`, `AuthService`, `SecurityFilter`, `WebConfig`, `GoogleRecaptchaVerifier`, rate limits, error codes and DTOs |
 | 2 — Proposals | 2026-12-31 | `/proposals` endpoints, times, topics, payload size |
 | 3 — Voting and live results | 2026-12-31 | Vote endpoints, `tally` and `myVote`, the event stream, new limits and error codes |
+| 4 — Delegations | 2027-01-01 | `/delegations` endpoints, live delegations, `cyclePath`, the new `myVote` fields, privacy of incoming delegators |

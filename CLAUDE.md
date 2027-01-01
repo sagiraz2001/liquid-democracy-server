@@ -20,7 +20,7 @@ A feature branch is **not done** until these files match the code.
 
 At the end of EVERY feature stage (until React Native is implemented), review what changed and append any new React Native backend considerations to [docs/mobile-readiness.md](docs/mobile-readiness.md) — documentation only, do not build physical mobile infrastructure until explicitly instructed.
 
-Main open points today: reCAPTCHA v3 works only on web pages, the session token exists only in an `HttpOnly` cookie, `GET /proposals` has no pages, and live results need an `EventSource`, which React Native does not have.
+Main open points today: reCAPTCHA v3 works only on web pages, the session token exists only in an `HttpOnly` cookie, `GET /proposals` has no pages, and live updates need an `EventSource`, which React Native does not have.
 
 ## 1. Communication & Workflow
 
@@ -48,7 +48,7 @@ Requires JDK 17+ and a running PostgreSQL. Configure through `DB_URL`, `DB_USERN
 | --- | --- |
 | `Main` | Entry point; `@EnableScheduling`; `HikariDataSource` bean that calls `Definitions.validateTeam()` and sets the connection schema to `TEAM_NAME` |
 | `utils.Definitions` | `TEAM_NAME`, `TEAM_MEMBERS`, `validateTeam()` |
-| `utils.DbUtils` | `ApplicationRunner`: creates the schema, verifies it, then calls `createTables()` (currently `users`, `tokens`, `proposals`, `votes` and `proposal_snapshots`; later tables are added only in their own phase, see the DB blueprint in `PROJECT_CONTEXT.md`) |
+| `utils.DbUtils` | `ApplicationRunner`: creates the schema, verifies it, then calls `createTables()` (currently `users`, `tokens`, `proposals`, `votes`, `proposal_snapshots`, `delegations` and `proposal_vote_resolutions`; later tables are added only in their own phase, see the DB blueprint in `PROJECT_CONTEXT.md`) |
 | `utils.ErrorCodes` | All `ERROR_CODE_*` integers; must match `docs/api-contract.md` |
 | `config.WebConfig` | The only CORS configuration; the shared `Clock` bean |
 | `config.SecurityFilter` | Security headers on every response; rejects bodies over 16 KB or without `Content-Length` |
@@ -56,31 +56,40 @@ Requires JDK 17+ and a running PostgreSQL. Configure through `DB_URL`, `DB_USERN
 | `controllers.GeneralController` | `/get-system-info`, `/get-team-members` |
 | `controllers.AuthController` | `POST /auth/register`, `/auth/login`, `/auth/logout`; `GET /auth/me`; writes the `session_token` cookie |
 | `controllers.ProposalController` | `GET /proposals`, `GET /proposals/{id}`, `POST /proposals`; `PUT` and `DELETE /proposals/{id}/vote`; `GET /proposals/{id}/stream`. A proposal itself has no `PUT`, `PATCH` or `DELETE`, on purpose. Every 400 has a Hebrew `message` |
+| `controllers.DelegationController` | `GET`, `PUT` and `DELETE /delegations/me`; `GET /delegations/candidates`; `GET /delegations/stream`. Always the logged-in member: never add a path or parameter that names another one |
+| `controllers.MalformedRequestAdvice` | The Hebrew message of a malformed body or address in `/proposals` and `/delegations`. Add a new controller to its list |
 | `controllers.GlobalExceptionHandler` | Maps `ApiException` and all other errors to `BasicResponse` with an HTTP status |
 | `services.AuthService` | Register, login, logout and `resolveAuthenticatedUser`; hourly deletion of expired tokens |
 | `services.ProposalService` | Validates and publishes proposals; filters and counts. Truncates the clock to milliseconds |
-| `services.TallyService` | **The only source of results.** Counts open proposals and freezes closed ones in `proposal_snapshots`. Never ask it for closed proposals inside a transaction. Delegation will extend the counting in `TallyRepository.count` |
+| `engine.LiquidTallyEngine`, `engine.LiquidResult` | **The only place that counts votes**: personal votes, chains and every member's path. Pure Java without Spring or SQL, and O(V) loops instead of recursion. The simulation and the 4-member scenario must use it too |
+| `engine.DelegationGraphEngine` | Cycle detection with the exact cycle, outgoing chain, incoming power. Also pure Java |
+| `services.TallyService` | **The only source of results.** Loads the data, calls the engine for open proposals, and freezes closed ones in `proposal_snapshots` and `proposal_vote_resolutions`, in one transaction. Never ask it for closed proposals inside a transaction |
+| `services.DelegationService` | Choose and cancel a delegate. Inside one transaction: `DelegationRepository.lock()`, read, cycle check, `TallyService.freezeClosed`, save. **Any other code that changes delegations must do the same** |
+| `services.DelegationViewService` | What a member may see: own state and candidates |
 | `services.VoteService` | Vote and cancel. Locks the proposal, then reads the clock, so a vote and the closing cannot cross |
-| `services.ProposalStreamService` | Live results (SSE): open streams, updates, heartbeats, closing time, limit per user. Uses the database only for short reads. After any change to a result, call `publish(proposalId)` once it is committed |
+| `services.LiveStreams` | Everything about open SSE connections that both streams share: limit per user, heartbeats, sending threads, cleanup. Never reads the database |
+| `services.ProposalStreamService` | Live results, with each viewer's own `myVote`. Once a change is committed, call `publish(proposalId)` after a vote, or `publishAll()` after a delegation change |
+| `services.DelegationStreamService` | Live delegations, each viewer's own state. Call `publish()` after a committed delegation change |
 | `services.TextCleaner` | Cleans text that other members will see (names, proposals) |
 | `services.PasswordPolicy` | The only password rules: strict for registration, minimal for login; must match the client's `src/utils/authValidation.js` |
 | `services.CaptchaVerifier`, `GoogleRecaptchaVerifier`, `CaptchaMode` | reCAPTCHA v3 and its modes |
 | `services.LoginAttemptService` | In-memory login cooldown per email + IP. `tryStartAttempt` must run before the password check, so parallel guesses are counted |
-| `services.IpRateLimiter` | Loose in-memory limit per IP for login, register, new proposals and votes, and a stricter one per user for new proposals and votes (`AUTH_LOGIN_PER_MINUTE`, `AUTH_REGISTER_PER_MINUTE`, `PROPOSALS_PER_IP_PER_MINUTE`, `PROPOSALS_PER_USER_PER_MINUTE`, `VOTES_PER_IP_PER_MINUTE`, `VOTES_PER_USER_PER_MINUTE`) |
+| `services.IpRateLimiter` | Loose in-memory limit per IP for login, register, new proposals, votes and delegations, and a stricter one per user for the last three (`AUTH_LOGIN_PER_MINUTE`, `AUTH_REGISTER_PER_MINUTE`, `PROPOSALS_PER_IP_PER_MINUTE`, `PROPOSALS_PER_USER_PER_MINUTE`, `VOTES_PER_IP_PER_MINUTE`, `VOTES_PER_USER_PER_MINUTE`, `DELEGATIONS_PER_IP_PER_MINUTE`, `DELEGATIONS_PER_USER_PER_MINUTE`) |
 | `services.ClientNetwork` | The address key of every limit: IPv4 as is, IPv6 by its /64 network. Use it for any new limit |
-| `repositories.*` | `UserRepository`, `TokenRepository`, `ProposalRepository` (scope `COMMUNITY` only), `VoteRepository`, `TallyRepository` |
+| `repositories.*` | `UserRepository`, `TokenRepository`, `ProposalRepository` (scope `COMMUNITY` only), `VoteRepository` (stores), `TallyRepository` (votes to count, frozen results), `DelegationRepository` (the community, its delegations and their lock) |
 | `models.ProposalStatus`, `models.ProposalTopic` | The only status rule in Java (its SQL twin is in `ProposalRepository`; change both) and the only list of topics |
 | `models.*`, `requests.*`, `exceptions.ApiException` | Internal records, request bodies, expected failures |
-| `responses.*` | `BasicResponse`, `SystemInfoResponse`, `TeamMembersResponse`, `UserResponse`, `UserDto`, `ProposalResponse`, `ProposalListResponse`, `ProposalDto` (never the creator's email), `VoteResponse`; `TallyEvent` is the data of a live update and not a response |
+| `responses.*` | `BasicResponse`, `SystemInfoResponse`, `TeamMembersResponse`, `UserResponse`, `UserDto`, `ProposalResponse`, `ProposalListResponse`, `ProposalDto` (never the creator's email), `VoteResponse`, `DelegationResponse`, `CandidateListResponse`, `DelegationCycleResponse`; `TallyEvent` and `DelegationState` are the data of live updates. Emails of other members only in `ContactDto`, `CandidateDto` and `DirectDelegator` |
 
 The Maven `groupId` is `com.ashcollege`, but the Java base package is `com.college`. Use `com.college`.
 
 ### Layered architecture (mandatory for new code)
 
-`@RestController` → `Service` → `Repository/DAO`, called only in that direction.
+`@RestController` → `Service` → pure `engine` and `Repository/DAO`, called only in that direction.
 
 - **Controller:** thin; HTTP and response mapping only.
 - **Service:** business logic, validation, permissions and transactions.
+- **Engine:** calculations on data that the service loaded. No Spring, no SQL, no clock.
 - **Repository/DAO:** the only layer with SQL. Zero SQL in controllers or services. `DbUtils` keeps schema and table setup.
 
 ## 4. Tech Stack & Hard Course Constraints
@@ -121,7 +130,7 @@ The Maven `groupId` is `com.ashcollege`, but the Java base package is `com.colle
 - Never expose password hashes, raw SQL errors or stack traces in responses or logs. A global exception handler returns clean `BasicResponse` errors; log a sanitized message and exception type.
 - Login failure returns one generic error, never revealing whether the email exists or the password was wrong.
 - Never commit secrets and never log passwords or tokens. DB credentials come from environment variables.
-- **Privacy:** voter names next to vote choices may ONLY be shown for simulated users in simulation mode. Never leak a real user's private choice through responses, errors, logs, live updates or the vote path.
+- **Privacy:** voter names next to vote choices may ONLY be shown for simulated users in simulation mode. Never leak a real user's private choice through responses, errors, logs or live updates. The one exception: `myVote.path` shows its owner the choice of the member who decides their vote, and never the choice of a `BYPASSED` member. Emails never appear in paths, cycles, votes, proposals or logs.
 
 **Bot & brute-force protection (`/register`, `/login`)**
 - Layered defense, in this order: input validation → rate limit → CAPTCHA → credentials query.
@@ -134,7 +143,7 @@ The Maven `groupId` is `com.ashcollege`, but the Java base package is `com.colle
 
 **Transactions & race conditions**
 - Use `@Transactional` on service methods **together with** DB constraints (`UNIQUE`, `FOREIGN KEY`, `CHECK`). At minimum: one vote per member per proposal, one delegate per member, no self-delegation.
-- Constraints cannot detect multi-member cycles, and two simultaneous changes can each look valid. Take a per-dataset lock before the cycle check, and hold it until commit.
+- Constraints cannot detect multi-member cycles, and two simultaneous changes can each look valid. Take a per-dataset lock before the cycle check, and hold it until commit (`DelegationRepository.lock()`, a PostgreSQL advisory lock).
 - Lock wherever votes, delegation changes and closing can race. Map constraint violations to a clean error code.
 
 ## 6. Core Domain Rules
@@ -156,7 +165,7 @@ The Maven `groupId` is `com.ashcollege`, but the Java base package is `com.colle
 **Counting & closing**
 - Count each eligible member at most once. A chain with no personal vote at its end is uncounted.
 - Freeze final results at close. Later delegation changes never alter closed outcomes, later vote changes are rejected, and results survive restarts.
-- Freezing must reflect the state *at `closesAt`*, not when a scheduled job happens to run. Today this holds without a job: votes are refused from `closesAt`, and only members who registered before it are eligible (`users.created_at` comes from the server clock). Delegations will need the next rule too. Before applying any delegation change, finalize every proposal already past its close time, in the same transaction. On startup, finalize overdue proposals before accepting changes.
+- Freezing must reflect the state *at `closesAt`*, not when a scheduled job happens to run. This holds without a job, also after the server was down: votes are refused from `closesAt`, only members who registered before it are eligible (`users.created_at` comes from the server clock), and every delegation change first finalizes all proposals past their close time, in the same transaction and under the same lock.
 
 **Simulation**
 - **Single source of truth:** one delegation, counting and closing engine serves real votes, the 1,000+ simulation and the 4-member scenario. Never duplicate counting logic.

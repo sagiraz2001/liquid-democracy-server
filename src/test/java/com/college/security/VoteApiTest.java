@@ -1,20 +1,13 @@
 package com.college.security;
 
-import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.slf4j.LoggerFactory;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.net.http.HttpRequest;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -221,25 +214,5 @@ class VoteApiTest extends VoteTestBase {
             cards.put(card.get("id").asLong(), card);
         }
         return cards;
-    }
-
-    /** Every statement of the server goes through JdbcTemplate, which logs it at DEBUG level. */
-    private static long statementsOf(java.util.concurrent.Callable<?> request) throws Exception {
-        Logger logger = (Logger) LoggerFactory.getLogger(JdbcTemplate.class);
-        Level level = logger.getLevel();
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        logger.setLevel(Level.DEBUG);
-        logger.setAdditive(false);
-        logger.addAppender(appender);
-        try {
-            request.call();
-            return new ArrayList<>(appender.list).stream()
-                    .filter(event -> event.getMessage().contains("Executing") && event.getMessage().contains("[")).count();
-        } finally {
-            logger.detachAppender(appender);
-            logger.setAdditive(true);
-            logger.setLevel(level);
-        }
     }
 }

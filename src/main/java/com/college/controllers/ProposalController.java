@@ -1,10 +1,8 @@
 package com.college.controllers;
 
-import com.college.exceptions.ApiException;
 import com.college.models.User;
 import com.college.requests.CreateProposalRequest;
 import com.college.requests.VoteRequest;
-import com.college.responses.BasicResponse;
 import com.college.responses.ProposalListResponse;
 import com.college.responses.ProposalResponse;
 import com.college.responses.VoteResponse;
@@ -12,14 +10,11 @@ import com.college.services.AuthService;
 import com.college.services.ProposalService;
 import com.college.services.ProposalStreamService;
 import com.college.services.VoteService;
-import com.college.utils.ErrorCodes;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.CookieValue;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -41,10 +36,6 @@ import static com.college.controllers.AuthController.rawToken;
 @RequestMapping("/proposals")
 public class ProposalController {
 
-    private static final String MALFORMED_REQUEST = "הבקשה אינה תקינה.";
-    /** Set by Tomcat when it drops a parameter that it cannot decode, such as ?topic=%zz. */
-    private static final String DROPPED_PARAMETER = "org.apache.catalina.parameter_parse_failed";
-
     private final AuthService authService;
     private final ProposalService proposalService;
     private final VoteService voteService;
@@ -63,10 +54,7 @@ public class ProposalController {
                                      @RequestParam(required = false) String status,
                                      @RequestParam(required = false) String topic, HttpServletRequest httpRequest) {
         User user = authService.resolveAuthenticatedUser(rawToken(cookie));
-        if (httpRequest.getAttribute(DROPPED_PARAMETER) != null) {
-            // Otherwise a broken filter would look like no filter, and everything would be returned.
-            throw new ApiException(ErrorCodes.ERROR_CODE_VALIDATION_FAILED, MALFORMED_REQUEST);
-        }
+        MalformedRequestAdvice.requireReadableParameters(httpRequest);
         return new ProposalListResponse(proposalService.list(status, topic, user), user.id());
     }
 
@@ -112,14 +100,5 @@ public class ProposalController {
         String token = rawToken(cookie);
         voteService.limitRequests(AuthService.sessionKey(token), httpRequest.getRemoteAddr());
         return authService.resolveAuthenticatedUser(token);
-    }
-
-    /** Like the global handler, but with a message, which every 400 of this controller has. */
-    @ExceptionHandler(HttpMessageNotReadableException.class)
-    @ResponseStatus(HttpStatus.BAD_REQUEST)
-    public BasicResponse handleMalformedBody() {
-        BasicResponse response = new BasicResponse(false, ErrorCodes.ERROR_CODE_VALIDATION_FAILED);
-        response.setMessage(MALFORMED_REQUEST);
-        return response;
     }
 }

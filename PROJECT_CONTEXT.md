@@ -41,7 +41,7 @@ Finalized split. Each extension requires a **full demo scenario and an edge case
 | # | Extension | Owner | Pts | Scope | Status |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Mobile App / אפליקציית מובייל | Sagi | 6 | React Native client | **DEFERRED** until React Native is taught; do not build yet |
-| 2 | My Vote Path / המסלול של הקול שלי | Sagi | 2 | Visual delegation chain showing where the vote flowed and why it stops if an intermediate delegate votes personally. Privacy rules below | Planned |
+| 2 | My Vote Path / המסלול של הקול שלי | Sagi | 2 | Visual delegation chain showing where the vote flowed and why it stops if an intermediate delegate votes personally. Privacy rules below | Server and client done (`myVote.path`, `VotePathDiagram`), waiting for manual testing |
 | 3 | Personal Notification Hub / מרכז עדכונים אישי | Sagi | 3 | Updates grouped by topic, duplicate updates merged, topic muting | Planned |
 | 4 | Influence Pyramid / פירמידת ההשפעה | Noa | 3 | Ranks delegates by the number of voters they represent, excluding their own vote | Planned |
 | 5 | Voting Power Concentration / ריכוז כוח ההצבעה | Noa | 2 | Share of the votes held by the top 3 delegates, across proposals | Planned |
@@ -66,10 +66,13 @@ Finalized split. Each extension requires a **full demo scenario and an edge case
 
 ### My Vote Path privacy
 
-- In real community proposals, users see **only their own chain**, identified from their token.
-- The path shows member names in order, each step's status (delegated / voted / not voted yet) and where it stops.
-- It never exposes a delegate's For/Against direction. Only the user's **own personal vote** shows For/Against. If a delegate's vote decides the outcome, the user sees that their vote was counted, but not in which direction.
-- Names alongside For/Against choices are limited to simulation mode.
+Decided on 2027-01-01. It replaces the earlier rule, which hid the delegate's choice completely.
+
+- Users see **only their own path**, identified from their session.
+- It shows member names and departments in order, each step's role, and where and why it stops. Never an email.
+- **The member who decides the user's vote is shown with their choice**, because users should know how their own vote counts. A member who delegates therefore learns how the deciding member voted, and the client should say so when somebody becomes a delegate.
+- The choice of a skipped member (`BYPASSED`) is never returned, even if they voted.
+- Somebody outside the chain sees only totals. In a very small community, totals alone can reveal a choice.
 
 ## 4. Incremental Build Roadmap
 
@@ -78,13 +81,15 @@ Each phase ends with passing tests, an updated API contract and a restart check.
 - [ ] **Phase 0 — Prerequisite:** valid `TEAM_NAME` (set to `sagi_noa_team`); server starts; both boilerplate requests work from the client
 - [ ] **Phase 1 — Auth:** register, login, logout, current user, tokens table, password hashing, CORS with credentials
   - [x] **1A — Server:** implemented and verified by automated tests against PostgreSQL 18; merged in PR #2. A successful check against the real Google reCAPTCHA service is still untested, because it needs real keys
-  - [ ] **1B — Client:** register and login screens, reCAPTCHA token, `withCredentials: true`
+  - [x] **1B — Client:** register and login screens, reCAPTCHA token, `withCredentials: true`
 - [ ] **Phase 2 — Core Proposals & Voting:** create, list, server-clock states, personal vote and cancellation
   - [x] **2A — Proposals, server:** publish, list with filters and counts, view one; implemented and tested; merged in PR #6
-  - [ ] **2B — Proposals, client:** dashboard, proposal page and publishing form
-  - [x] **2C — Voting and live results, server (Stage 3):** personal vote, change and cancellation, frozen final results, live updates; implemented, tested and checked manually on `feat/direct-voting`
-  - [ ] **2D — Voting, client:** voting buttons, result bar and live updates
-- [ ] **Phase 3 — Delegation & Counting Engine:** general delegate, transitive chains, cycle rejection. Freezing at close already exists; before any delegation change, every closed proposal must be frozen first, in the same transaction, and at startup
+  - [x] **2B — Proposals, client:** dashboard, proposal page and publishing form
+  - [x] **2C — Voting and live results, server (Stage 3):** personal vote, change and cancellation, frozen final results, live updates; implemented, tested and checked manually; merged in PR #7
+  - [x] **2D — Voting, client:** voting buttons, result bar and live updates
+- [ ] **Phase 3 — Delegation & Counting Engine**
+  - [x] **3A — Server (Stage 4):** one general delegate, transitive chains, cycle rejection with the exact cycle, frozen personal votes and paths, live delegations; implemented and tested on `feat/delegations`, waiting for manual testing
+  - [x] **3B — Client (Stage 4):** the delegation page (choosing a delegate, cycle warnings, live incoming delegations), the vote path, direct and delegated votes in the results; implemented and tested on the client's `feat/delegations`, waiting for manual testing
 - [ ] **Phase 4 — Live Board & 1,000+ Simulation:** seeding, repeatable launches. Live updates and late-joiner sync already exist for real votes
 - [ ] **Phase 5 — 4-Member Test & Mandatory Tests:** isolated scenario and all five mandatory test groups
 - [ ] **Phase 6 — Web Extensions:** extensions 2–6 in section 3
@@ -137,14 +142,14 @@ Documentation only: a table is added to `DbUtils.createTables()` **in its own ph
 | `proposal_snapshots` | `proposal_id` PK/FK, `for_direct`, `for_total`, `against_direct`, `against_total`, `not_counted`, `eligible_voters`, `finalized_at`. One row per closed proposal, written once |
 | `votes` | `proposal_id`, `user_id`, `choice` CHECK IN (`FOR`, `AGAINST`), `updated_at`; PRIMARY KEY (`proposal_id`, `user_id`); index on (`proposal_id`, `choice`). Cancelling is a hard `DELETE`, so delegation resumes immediately |
 
-**Phase 3 — delegation**
+**Phase 3 — implemented**
 
 | Table | Columns and constraints |
 | --- | --- |
-| `delegations` | General delegate only: `id`, `delegator_id` UNIQUE, `delegate_id`, `updated_at`; CHECK (`delegator_id <> delegate_id`). Cycles are checked in the service, under a lock |
-| `proposal_snapshot_votes` | `proposal_id`, `user_id`, `vote_source`, `effective_choice`, `direct_delegate_id`, `terminal_voter_id`, `chain_path` (JSON array), `chain_depth` |
+| `delegations` | General delegate only: `delegator_id` PRIMARY KEY, `delegate_id` (indexed), `updated_at`; CHECK (`delegator_id <> delegate_id`). Cycles are checked in `DelegationService`, under a lock |
+| `proposal_vote_resolutions` | `proposal_id`, `user_id`, `status` CHECK IN (`VOTED_DIRECT`, `VOTED_DELEGATED`, `NOT_COUNTED`), `choice`, `overrode_delegation`, `path_json`, `finalized_at`; PRIMARY KEY (`proposal_id`, `user_id`). One row per eligible member of a closed proposal, written once, together with `proposal_snapshots`. Proposals that closed before Stage 4 have none |
 
-`proposal_snapshot_votes` freezes the full chain and representation at close, so My Vote Path, Influence Pyramid and Voting Power Concentration stay accurate afterwards. **Privacy:** for a delegated vote, `effective_choice` is the delegate's direction. Never return it for real proposals; see "My Vote Path privacy".
+`path_json` is the list of steps exactly as `myVote.path` returns it, with names, so My Vote Path, Influence Pyramid and Voting Power Concentration stay accurate after the close. Return a row only to its own user.
 
 **Phase 4 — simulation**
 
@@ -192,12 +197,12 @@ It never deletes closed proposals or duplicates the 4 users. Earlier results sta
 - [x] Can a delegation chain pass through an ineligible member? **No such case exists:** every registered member of a community is eligible, and delegations never cross dataset boundaries.
 - [x] How does a repeated 4-member run start cleanly? **A dedicated action** restores the initial delegations and creates a new open proposal; see "Repeat runs" above.
 - [ ] What happens if a new 4-member run is requested while an earlier one is still open? Restoring delegations would change the open run's counts. Suggested: reject the request until it closes.
-- [x] What may real users see in My Vote Path? **Their own chain only**, with names and step statuses but no delegate's direction; see section 3.
+- [x] What may real users see in My Vote Path? **Their own chain only**, with names, roles and the choice of the member who decides their vote; see section 3.
 - [x] `proposals.status`: **not stored.** It is computed from the server clock on every read. A row in `proposal_snapshots` marks a finalized proposal.
 - [x] `proposals.is_simulation`: **removed.** `scope` alone says which community a proposal belongs to.
 - [ ] `GET /proposals` returns the full list. **Decided on 2026-12-31: no pages for now**, because the course community is small. Add them before a public deployment: proposals cannot be deleted, so one user could make the list very long.
 - [ ] `users` now names its dataset twice: the older `dataset` (`REAL`, `SIMULATION`, `TEST_4`) and `scope` (`COMMUNITY`, `SIMULATION`, `DEMO_FOUR`), which matches `proposals.scope` and is the one the code uses. Suggested: remove `dataset` before simulated users are seeded.
-- [ ] Members of another scope cannot vote on community proposals, but they could still read them and open their live results. Before simulation or scenario users are seeded, decide what they may see. Today registration creates only community members.
+- [ ] Members of another scope cannot vote on community proposals or use delegations, but they could still read them and open their live results. Before simulation or scenario users are seeded, decide what they may see. Today registration creates only community members.
 
 ## 5. Grading Deliverables Log
 
@@ -224,11 +229,35 @@ sequenceDiagram
     Votes->>DB: INSERT INTO votes ... ON CONFLICT DO UPDATE, COMMIT
     Votes->>Streams: publish(proposalId)
     Votes->>Tally: Read the new result
-    Tally->>DB: Count votes and eligible users (or read proposal_snapshots)
+    Tally->>DB: Read votes, members and delegations (or the frozen result)
+    Tally->>Tally: LiquidTallyEngine: follow the chains and count
     Votes-->>Client: VoteResponse: tally, myVote, serverTime
     Client-->>User: Updated result
     Streams->>Tally: Read the latest result
-    Streams-->>Client: Event "tally" to everyone who is watching
+    Streams-->>Client: Event "tally" to everyone who is watching, each with their own myVote
+```
+
+**Choosing a delegate** follows the same layers. Everything between BEGIN and COMMIT happens under one lock:
+
+```mermaid
+sequenceDiagram
+    participant Client as React Client
+    participant Service as DelegationService
+    participant Engine as DelegationGraphEngine
+    participant Tally as TallyService
+    participant DB as PostgreSQL
+    participant Streams as Both stream services
+    Client->>Service: PUT /delegations/me (limits and session checked first)
+    Service->>DB: BEGIN, pg_advisory_xact_lock
+    Service->>DB: Read members and delegations
+    Service->>Engine: detectCycle
+    Engine-->>Service: The exact cycle, or nothing
+    Note over Service: A cycle ends here: ROLLBACK and 409 with cyclePath
+    Service->>Tally: freezeClosed: store results of proposals that are already closed
+    Service->>DB: INSERT INTO delegations ... ON CONFLICT DO UPDATE, COMMIT
+    Service->>Streams: publishAll, publish
+    Service-->>Client: The member's new state
+    Streams-->>Client: Events "tally" and "delegation"
 ```
 
 ### 5.2 Architectural Decisions Log
@@ -256,6 +285,12 @@ sequenceDiagram
 | 2026-12-31 | Live results with Server-Sent Events | WebSocket; polling | Updates flow only to the viewer, so SSE is enough, works over plain HTTP with our cookie, and needs no new library. Every event holds the complete result, so a missed one does no harm | Implemented |
 | 2026-12-31 | After a vote, live updates read the result again, one read at a time per proposal, and send it from other threads | Send the voter's own result to all viewers | Two simultaneous votes could otherwise send their results in the wrong order and leave old numbers on the screen. A slow viewer cannot delay a voter | Implemented |
 | 2026-12-31 | Count vote requests by session and address before the database, and by user after the session is known | Only by user | A flood is refused without a query, and opening more sessions does not raise the limit | Implemented |
+| 2027-01-01 | Count in pure Java (`LiquidTallyEngine`) from one read of members, delegations and votes | A recursive SQL query for each proposal | The rules can be explained and tested without a database, and the simulation can use the same code. The server loads all members for every result, which is fine for thousands and not for millions | Implemented |
+| 2027-01-01 | One PostgreSQL advisory lock for all delegation changes and for freezing | `SERIALIZABLE` transactions with retries; locking rows | A cycle consists of several rows, so no constraint or row lock sees it. Changes wait for each other for a few milliseconds, and voting never waits for this lock | Implemented |
+| 2027-01-01 | Every delegation change first freezes the proposals that are already closed | A job at closing time | Results stay exact even if the server was down at the closing time | Implemented |
+| 2027-01-01 | Store the finished path of every eligible member at the close | Store only the delegations and calculate the path again | A later change of the code or of a name cannot rewrite history. It costs one row per member and proposal | Implemented |
+| 2027-01-01 | The vote path shows how the deciding member voted | Hide it, as planned on 2026-12-30 | Members should see how their own vote counts. The delegate's choice is then not secret from those who delegate to them | Implemented |
+| 2027-01-01 | After a delegation change, every open delegation page gets its own fresh state | Find out who is affected | A distant change can alter chains, power and cycle warnings. One read serves everybody, and nothing can be forgotten | Implemented |
 | | | | | |
 
 ### 5.3 AI Agent Critique Log
@@ -274,6 +309,9 @@ Record real events only, including cases where the AI was wrong.
 | 2026-12-31 | Publishing | Store the proposal, then read its tally separately | An automatic code review, then a test that failed | An error in between told the user that publishing failed, although the proposal existed and could not be deleted. Both are now one transaction |
 | 2026-12-31 | Live results | Leave broken connections to the general error handler | The log of the stream tests | Every viewer who left was logged as an ERROR. A broken connection is no longer treated as one |
 | 2026-12-31 | Rate limits | Count every IPv6 address separately | An automatic security review of PR #5 | Count by /64 network, and document the trusted proxy setting |
+| 2027-01-01 | Closing | Freeze closed proposals once before a delegation change | An automatic code review, then a test that failed | A second proposal could close while the first was being frozen, and then include a delegation made after its close. The server now looks again until nothing is left |
+| 2027-01-01 | Live delegations | Turn the delegation graph around again for every viewer | An automatic code review, then a test that failed | 20,000 viewers took more than 3 seconds after one change. The graph is now turned around once for all of them |
+| 2027-01-01 | Live results | Retry every failed update | The log of the full test run, then a test that failed | After demo data was deleted with SQL, an open page made the server look for the missing proposal every 2 seconds. Such a stream now ends |
 | | | | | |
 
 ## 6. Installed Tooling Summary

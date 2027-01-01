@@ -1,6 +1,7 @@
 package com.college.security;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -133,7 +134,14 @@ class VoteSecurityTest extends VoteTestBase {
         HttpResponse<String> cancelled = cancelVote(id);
         for (HttpResponse<String> response : List.of(own, cancelled, get("/proposals"), get("/proposals/" + id))) {
             assertThat(response.statusCode()).isEqualTo(200);
-            assertThat(response.body()).doesNotContain(voterEmail).doesNotContain(TEST_DOMAIN)
+            // The path of the caller's own vote names the people on it, and here that is only the caller.
+            long callerId = response == own ? voterId : userIn(me(cookie)).get("id").asLong();
+            JsonNode body = json.readTree(response.body());
+            for (JsonNode path : body.findValues("path")) {
+                assertThat(path.findValues("userId")).allMatch(userId -> userId.asLong() == callerId);
+            }
+            body.findParents("path").forEach(myVote -> ((ObjectNode) myVote).remove("path"));
+            assertThat(body.toString()).doesNotContain(voterEmail).doesNotContain(TEST_DOMAIN)
                     .doesNotContainIgnoringCase("userId").doesNotContainIgnoringCase("voterId")
                     .doesNotContainIgnoringCase("voters\":[").doesNotContainIgnoringCase("email")
                     .doesNotContainIgnoringCase("scope").doesNotContainIgnoringCase("finalizedAt");
